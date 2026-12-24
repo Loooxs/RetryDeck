@@ -4,10 +4,12 @@ from datetime import date
 FIELDS = "id subject prompt reviewed streak minutes"
 
 
-def analyze(rows, today=None, budget=25, subjects=None):
+def analyze(rows, today=None, budget=25, subjects=None, count=None):
     day = date.fromisoformat(today) if today else date.today()
     if budget < 1:
         raise ValueError("budget must be positive")
+    if count is not None and count < 1:
+        raise ValueError("count must be positive")
     selected = set(subjects or ())
     due, seen = [], set()
     for row in rows:
@@ -27,7 +29,7 @@ def analyze(rows, today=None, budget=25, subjects=None):
     plan, deferred = [], []
     remaining = budget
     for item in sorted(due, key=lambda x: (-x["days_overdue"], x["streak"], x["id"])):
-        if item["minutes"] <= remaining:
+        if item["minutes"] <= remaining and (count is None or len(plan) < count):
             plan.append(item)
             remaining -= item["minutes"]
         else:
@@ -38,6 +40,7 @@ def analyze(rows, today=None, budget=25, subjects=None):
 def options(parser):
     parser.add_argument("--today", help="YYYY-MM-DD, defaults to local date")
     parser.add_argument("--budget", type=int, default=25, help="minutes")
+    parser.add_argument("--count", type=int, help="maximum number of scheduled questions")
     parser.add_argument("--subject", dest="subjects", action="append", metavar="SUBJECT",
                         help="include this subject in the plan (repeat for more subjects)")
 
@@ -48,6 +51,28 @@ def render(report):
         lines.append(f"[ ] {item['id']} ({item['minutes']} min) {item['subject']} — {item['prompt']}")
     if report["deferred"]:
         lines.append("Due but deferred: " + ", ".join(report["deferred"]))
+    return "\n".join(lines)
+
+
+def escape_markdown(text):
+    # Keep multiline CSV fields on one line so they cannot add list items.
+    text = " ".join(text.splitlines())
+    return "".join("\\" + char if char in "\\`*_{}[]()#+!|~<>&" else char for char in text)
+
+
+def render_markdown(report):
+    lines = [f"# Review for {report['day']}", "", f"{report['minutes']} minutes planned"]
+    groups = {}
+    for item in report["plan"]:
+        groups.setdefault(item["subject"], []).append(item)
+    if not groups:
+        lines.extend(["", "No questions scheduled."])
+    for subject, items in groups.items():
+        lines.extend(["", "## " + escape_markdown(subject), ""])
+        for item in items:
+            key = escape_markdown(item["id"])
+            prompt = escape_markdown(item["prompt"])
+            lines.append(f"- [ ] {key} ({item['minutes']} min) — {prompt}")
     return "\n".join(lines)
 
 
@@ -75,16 +100,24 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file")
-    parser.add_argument("--json", action="store_true")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true")
+    output.add_argument("--markdown", action="store_true", help="print a Markdown checklist by subject")
     options(parser)
     args = vars(parser.parse_args())
     path = args.pop("file")
     as_json = args.pop("json")
+    as_markdown = args.pop("markdown")
     try:
         report = analyze(load(path), **args)
     except (OSError, ValueError, csv.Error, OverflowError) as error:
         parser.error(str(error))
-    print(json.dumps(report, indent=2) if as_json else render(report))
+    if as_json:
+        print(json.dumps(report, indent=2))
+    elif as_markdown:
+        print(render_markdown(report))
+    else:
+        print(render(report))
 
 
 if __name__ == "__main__":
