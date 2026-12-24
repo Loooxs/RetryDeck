@@ -1,39 +1,114 @@
 """Plan a timed review of missed questions."""
-from datetime import date
+from datetime import date, timedelta
 
 FIELDS = "id subject prompt reviewed streak minutes"
+TAG_FIELDS = "id tag"
 RESULT_FIELDS = "id result"
+INTERVALS = (1, 3, 7, 14, 30)
 
 
-def analyze(rows, today=None, budget=25, subjects=None):
+def invalid(record, column, problem):
+    return ValueError(f"record {record}, column {column}: {problem}")
+
+
+def convert(row, record, column, parse, expected):
+    try:
+        return parse(row[column])
+    except ValueError:
+        raise invalid(record, column, f"expected {expected}") from None
+
+
+def forecast(cards, day):
+    """Group (due date, streak, ID) tuples into seven days, overdue cards first."""
+    week = [dict(day=str(day + timedelta(days=n)), ids=[]) for n in range(7)]
+    for due, _, key in sorted(cards):
+        offset = max((due - day).days, 0)
+        if offset < 7:
+            week[offset]["ids"].append(key)
+    return week
+
+
+def find_duplicates(rows):
+    """Group IDs whose prompts match within a subject, ignoring case and spacing."""
+    groups = {}
+    for row in rows:
+        prompt = " ".join(row["prompt"].split()).casefold()
+        groups.setdefault((row["subject"], prompt), []).append(row["id"])
+    return [dict(subject=subject, ids=ids)
+            for (subject, _), ids in groups.items() if len(ids) > 1]
+
+
+def analyze(rows, today=None, budget=25, subjects=None, count=None, **details):
+    report, _, _ = _analyze_with_details(rows, today, budget, subjects, count, **details)
+    return report
+
+
+def _analyze_with_details(rows, today, budget, subjects, count, duplicates=False,
+                          week=False, intervals=INTERVALS, due_minutes=False,
+                          tags=None, mappings=None):
     day = date.fromisoformat(today) if today else date.today()
     if budget < 1:
         raise ValueError("budget must be positive")
+    if count is not None and count < 1:
+        raise ValueError("count must be positive")
+    if not intervals or intervals[0] < 1 or any(a >= b for a, b in zip(intervals, intervals[1:])):
+        raise ValueError("intervals must be positive and increasing, e.g. 2,5")
     selected = set(subjects or ())
-    due, seen = [], set()
-    for row in rows:
+    wanted = set(tags or ())
+    if wanted and mappings is None:
+        raise ValueError("--tag needs a --tags file")
+    tagged = {row["id"] for row in mappings or () if row["tag"] in wanted}
+    due, seen, cards = [], set(), []
+    tomorrow = []
+    for record, row in enumerate(rows, 1):
         key = row["id"]
-        streak, cost = int(row["streak"]), int(row["minutes"])
-        last = date.fromisoformat(row["reviewed"])
-        if key in seen or last > day or streak < 0 or cost < 1:
-            raise ValueError(f"check ID, date, streak and time for {key}")
+        last = convert(row, record, "reviewed", date.fromisoformat, "a YYYY-MM-DD date")
+        streak = convert(row, record, "streak", int, "a whole number")
+        cost = convert(row, record, "minutes", int, "a whole number")
+        if key in seen:
+            raise invalid(record, "id", f"duplicate ID {key!r}")
+        if last > day:
+            raise invalid(record, "reviewed", f"date is after {day}")
+        if streak < 0:
+            raise invalid(record, "streak", "must be zero or more")
+        if cost < 1:
+            raise invalid(record, "minutes", "must be at least 1")
         seen.add(key)
         if selected and row["subject"] not in selected:
             continue
-        wait = (1, 3, 7, 14, 30)[min(streak, 4)]
+        if wanted and key not in tagged:
+            continue
+        wait = intervals[min(streak, len(intervals) - 1)]
+        cards.append((last + timedelta(days=wait), streak, key))
         overdue = (day - last).days - wait
         if overdue >= 0:
             due.append(dict(id=key, subject=row["subject"], prompt=row["prompt"],
                             minutes=cost, days_overdue=overdue, streak=streak))
+        elif overdue == -1:
+            tomorrow.append(dict(id=key, subject=row["subject"], prompt=row["prompt"],
+                                 minutes=cost, streak=streak))
+    unknown = {row["id"] for row in mappings or ()} - seen
+    if unknown:
+        raise ValueError(f"unknown ID in tags file: {', '.join(sorted(unknown))}")
+    backlog = sum(item["minutes"] for item in due)
     plan, deferred = [], []
     remaining = budget
     for item in sorted(due, key=lambda x: (-x["days_overdue"], x["streak"], x["id"])):
-        if item["minutes"] <= remaining:
+        if item["minutes"] <= remaining and (count is None or len(plan) < count):
             plan.append(item)
             remaining -= item["minutes"]
         else:
             deferred.append(item["id"])
-    return dict(day=str(day), minutes=budget - remaining, plan=plan, deferred=deferred)
+    report = dict(day=str(day), minutes=budget - remaining, plan=plan, deferred=deferred)
+    if due_minutes:
+        report["due_minutes"] = backlog
+    if week:
+        report["week"] = forecast(cards, day)
+    if duplicates:
+        report["duplicates"] = find_duplicates(
+            row for row in rows if (not selected or row["subject"] in selected)
+            and (not wanted or row["id"] in tagged))
+    return report, backlog, sorted(tomorrow, key=lambda x: (x["streak"], x["id"]))
 
 
 def record(rows, results, today=None):
@@ -58,22 +133,97 @@ def record(rows, results, today=None):
     return updated
 
 
+def parse_intervals(value):
+    import argparse
+
+    tokens = [token.strip() for token in value.split(",")]
+    if not all(token.isascii() and token.isdigit() for token in tokens):
+        raise argparse.ArgumentTypeError("expected whole days separated by commas, e.g. 2,5")
+    return tuple(int(token) for token in tokens)
+
+
 def options(parser):
     parser.add_argument("--today", help="YYYY-MM-DD, defaults to local date")
     parser.add_argument("--budget", type=int, default=25, help="minutes")
+    parser.add_argument("--count", type=int, help="maximum number of scheduled questions")
     parser.add_argument("--subject", dest="subjects", action="append", metavar="SUBJECT",
                         help="include this subject in the plan (repeat for more subjects)")
+    parser.add_argument("--tags", dest="tag_file", metavar="FILE",
+                        help="CSV with id,tag columns, one tag per row")
+    parser.add_argument("--tag", dest="tags", action="append", metavar="TAG",
+                        help="include questions with this tag, needs --tags (repeat for more tags)")
     parser.add_argument("--results", metavar="FILE",
                         help="CSV with id,result columns, each result correct or missed")
     parser.add_argument("--output", metavar="FILE", help="new CSV for the updated questions")
+    parser.add_argument("--intervals", type=parse_intervals, default=INTERVALS, metavar="DAYS",
+                        help="increasing days between reviews by streak (default: 1,3,7,14,30)")
+    parser.add_argument("--week", action="store_true",
+                        help="also list cards by next due date for seven days")
+    parser.add_argument("--duplicates", action="store_true",
+                        help="also list repeated prompts within a subject")
 
 
-def render(report):
+def render(report, explain=False, *, budget=None, backlog=None, tomorrow=None):
     lines = [f"{report['day']} • {report['minutes']} minutes planned"]
+    if "due_minutes" in report:
+        lines.append(f"{report['due_minutes']} minutes due")
+    if explain:
+        lines.append("Most overdue first. Ties go to the lower streak, then ascending ID.")
     for item in report["plan"]:
         lines.append(f"[ ] {item['id']} ({item['minutes']} min) {item['subject']} — {item['prompt']}")
+        if explain:
+            days = item["days_overdue"]
+            due = f"{days} day{'s' if days != 1 else ''} overdue"
+            if days == 0:
+                due = f"Due today ({due})"
+            lines.append(f"    {due}, streak {item['streak']}")
+    if budget is not None:
+        remaining = budget - report["minutes"]
+        unit = "minute" if remaining == 1 else "minutes"
+        lines.append(f"{remaining} {unit} remaining")
     if report["deferred"]:
         lines.append("Due but deferred: " + ", ".join(report["deferred"]))
+    if backlog is not None:
+        unit = "minute" if backlog == 1 else "minutes"
+        lines.append(f"Backlog: {backlog} {unit} due")
+    if tomorrow is not None:
+        lines.extend(["", "Due tomorrow:"])
+        if not tomorrow:
+            lines.append("No questions due tomorrow.")
+        for item in tomorrow:
+            lines.append(f"{item['id']} ({item['minutes']} min) {item['subject']} — {item['prompt']}")
+    if "week" in report:
+        lines.append("Next seven days:")
+        for entry in report["week"]:
+            lines.append(f"  {entry['day']}  {', '.join(entry['ids']) or 'none'}")
+    if "duplicates" in report:
+        lines.append("Repeated prompts:")
+        lines.extend(f"  {group['subject']}: {', '.join(group['ids'])}"
+                     for group in report["duplicates"])
+        if not report["duplicates"]:
+            lines.append("  none")
+    return "\n".join(lines)
+
+
+def escape_markdown(text):
+    # Keep multiline CSV fields on one line so they cannot add list items.
+    text = " ".join(text.splitlines())
+    return "".join("\\" + char if char in "\\`*_{}[]()#+!|~<>&" else char for char in text)
+
+
+def render_markdown(report):
+    lines = [f"# Review for {report['day']}", "", f"{report['minutes']} minutes planned"]
+    groups = {}
+    for item in report["plan"]:
+        groups.setdefault(item["subject"], []).append(item)
+    if not groups:
+        lines.extend(["", "No questions scheduled."])
+    for subject, items in groups.items():
+        lines.extend(["", "## " + escape_markdown(subject), ""])
+        for item in items:
+            key = escape_markdown(item["id"])
+            prompt = escape_markdown(item["prompt"])
+            lines.append(f"- [ ] {key} ({item['minutes']} min) — {prompt}")
     return "\n".join(lines)
 
 
@@ -85,10 +235,13 @@ def load(path, fields=FIELDS):
         if reader.fieldnames != fields.split():
             raise ValueError(f"expected header {','.join(fields.split())}")
         rows = []
-        for row in reader:
-            if None in row or not all(v and v.strip() for v in row.values()):
-                raise ValueError(f"missing or extra field near line {reader.line_num}")
-            rows.append({k: v.strip() for k, v in row.items()})
+        try:
+            for record, row in enumerate(reader, 1):
+                if None in row or not all(v and v.strip() for v in row.values()):
+                    raise ValueError(f"record {record}: missing or extra field near line {reader.line_num}")
+                rows.append({k: v.strip() for k, v in row.items()})
+        except csv.Error as error:
+            raise csv.Error(f"record {len(rows) + 1}: {error}") from None
         if not rows:
             raise ValueError("no data rows")
         return rows
@@ -119,24 +272,46 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file")
-    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--tomorrow", action="store_true",
+                        help="preview questions due tomorrow in plain text")
+    parser.add_argument("--backlog", action="store_true",
+                        help="show total minutes due in plain text, including deferred questions")
+    parser.add_argument("--explain", action="store_true",
+                        help="show review order, overdue days and streaks in plain text")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true")
+    output.add_argument("--markdown", action="store_true", help="print a Markdown checklist by subject")
+    parser.add_argument("--due-minutes", action="store_true", help="show total minutes due before budgeting")
     options(parser)
     args = vars(parser.parse_args())
     path = args.pop("file")
+    show_tomorrow = args.pop("tomorrow")
+    show_backlog = args.pop("backlog")
+    explain = args.pop("explain")
     as_json = args.pop("json")
+    as_markdown = args.pop("markdown")
+    tag_file = args.pop("tag_file")
     results, output = args.pop("results"), args.pop("output")
     if (results is None) != (output is None):
         parser.error("use --results and --output together")
     try:
+        args["mappings"] = load(tag_file, TAG_FIELDS) if tag_file is not None else None
         rows = load(path)
         if results is not None:
             rows = record(rows, load(results, RESULT_FIELDS), args["today"])
-        report = analyze(rows, **args)
+        report, backlog, tomorrow = _analyze_with_details(rows, **args)
         if output is not None:
             save(output, rows)
     except (OSError, ValueError, csv.Error, OverflowError) as error:
         parser.error(str(error))
-    print(json.dumps(report, indent=2) if as_json else render(report))
+    if as_json:
+        print(json.dumps(report, indent=2))
+    elif as_markdown:
+        print(render_markdown(report))
+    else:
+        print(render(report, explain=explain, budget=args["budget"],
+                     backlog=backlog if show_backlog else None,
+                     tomorrow=tomorrow if show_tomorrow else None))
 
 
 if __name__ == "__main__":

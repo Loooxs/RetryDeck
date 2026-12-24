@@ -12,7 +12,10 @@ python retrydeck.py example.csv --today 2026-12-23 --json
 python retrydeck.py --help
 ```
 
-On December 23 the first command schedules M1 and B1 for 17 minutes. C1 needs ten minutes and is deferred. P1 is due tomorrow.
+On December 23 the first command schedules M1 and B1 for 17 minutes.
+The line beneath the plan shows `3 minutes remaining` from the 20-minute
+budget. C1 needs ten minutes and is deferred. P1 is due tomorrow.
+If nothing fits, the full budget remains. JSON and Markdown are unchanged.
 
 Use `--subject` to give selected subjects the full time budget. Repeat it to
 include more subjects. Names match exactly, including case. Repeating a name
@@ -25,6 +28,118 @@ python retrydeck.py example.csv --today 2026-12-23 --budget 20 --subject Chemist
 
 Chemistry alone schedules C1 for 10 minutes. Adding Biology schedules B1 too,
 for 15 minutes total. If no subject matches, the plan and deferred list are empty.
+
+Use `--count` to cap the number of scheduled questions alongside the time
+budget. The cap must be a positive integer; omit it for no question limit.
+Questions that do not fit the budget do not consume the cap, and all other
+due questions in the selected subjects remain deferred.
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 20 --count 1
+python retrydeck.py example.csv --today 2026-12-23 --budget 10 --count 1
+```
+
+The first command schedules M1 only; the second skips M1 (12 minutes) and
+schedules C1 (10 minutes) instead.
+
+## Preview tomorrow's reviews
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 20 --tomorrow
+```
+
+P1 appears in a separate section because it is due on December 24.
+The preview includes only questions due exactly one day after `--today`.
+It respects subject filters, sorts by lower streak then ascending ID, and
+does not use today's budget or question limit. JSON and Markdown are unchanged.
+
+## Check the backlog
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 20 --backlog
+```
+
+The plain-text plan ends with `Backlog: 27 minutes due`. M1 and B1 take
+17 minutes together, and deferred C1 adds 10. P1 is due tomorrow.
+The total follows `--subject` filters and counts each due question once,
+even if `--budget` or `--count` keeps it out of the plan. JSON and Markdown
+exports stay unchanged.
+
+## Explain the review order
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 20 --explain
+```
+
+The most overdue question comes first. For ties, the lower streak comes
+first, followed by ascending question ID. Here M1 is three days overdue
+with a streak of 1. B1 is due today with a streak of 2.
+The flag adds details to plain text only. JSON and Markdown stay unchanged.
+
+## Print a checklist
+
+Save the scheduled questions as Markdown and open the file in a Markdown
+viewer to print it.
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 20 --markdown > review.md
+```
+
+Subjects appear in the order they first occur in the plan. This example
+lists M1 under Analysis and B1 under Biology. It omits deferred C1 and
+not-yet-due P1. Choose either `--markdown` or `--json` for a single run.
+
+## More options
+
+Use `--duplicates` to also list questions in the same subject that have the same
+prompt. Case and extra spaces are ignored, but punctuation counts. It checks the
+whole deck, not only cards that are due, and never changes your file. With
+`--subject` it only checks those subjects. JSON output adds a `duplicates` key.
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --duplicates
+```
+
+The example has no repeated prompts, so it prints `none`.
+
+Use `--week` to also list cards by their next due date for seven days, starting
+with `--today`. Overdue cards go on the first day. The list ignores the budget
+and assumes no reviews happen, so each card appears at most once. With
+`--subject` it only covers those subjects. JSON output adds a `week` key.
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --week
+```
+
+M1, C1 and B1 are listed on December 23 and P1 on December 24.
+
+Use `--intervals` to set your own spacing in days. The first number applies to a
+streak of 0, the next to a streak of 1, and so on. Longer streaks keep using the
+last number. The numbers must be positive and increasing.
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 20 --intervals 2,5
+```
+
+This waits 2 days after a miss and 5 days after any correct streak. It schedules
+B1 and M1 for 17 minutes and defers C1.
+
+Use `--due-minutes` to show total time for all due questions before the budget is applied.
+It respects `--subject` and adds a `due_minutes` field with `--json`.
+
+Use `--tags` to load topics from a separate CSV and `--tag` to pick them. Put one
+tag on each row. A question can have several rows or none. This creates a small
+tags file and plans the matching questions:
+
+```sh
+printf 'id,tag\nM1,proof\nM1,exam\nC1,exam\n' > tags.csv
+python retrydeck.py example.csv --today 2026-12-23 --budget 25 --tags tags.csv --tag proof --tag exam
+```
+
+This schedules M1 once and C1, for 22 minutes total. Repeat `--tag` to include
+questions with any of the tags. Names match exactly, including case. Questions
+without a chosen tag are left out of the plan and the deferred list. With
+`--subject`, a question must match both. An ID that is not in the deck is an error.
 
 ## Record your results
 
@@ -62,7 +177,22 @@ B1,Biology,Explain why replication needs a primer,2026-12-16,2,5
 P1,Physics,Derive the constant acceleration equations,2026-12-21,1,8
 ```
 
-Give each question a unique ID. Record its last attempt as YYYY-MM-DD, consecutive correct attempts as streak and estimated whole minutes. After practice, use `--results` or edit a personal copy to update the date and increment the streak on a correct answer or reset it to zero on a miss. Review intervals are 1, 3, 7, 14 and then 30 days for streaks 0 through 4 and higher. These are adjustable in the source and are only a planning heuristic. The tool sorts by days overdue, then lower streak, then ID. It skips tasks that do not fit. Without flags it uses the local date and 25 minutes.
+Give each question a unique ID. Record its last attempt as YYYY-MM-DD, consecutive correct attempts as streak and estimated whole minutes. After practice, use `--results` or edit a personal copy to update the date and increment the streak on a correct answer or reset it to zero on a miss. Review intervals are 1, 3, 7, 14 and then 30 days for streaks 0 through 4 and higher. Change them with `--intervals`. They are only a planning heuristic. The tool sorts by days overdue, then lower streak, then ID. It skips tasks that do not fit. Without flags it uses the local date and 25 minutes.
+
+### Find a bad row
+
+Errors in the data name the record, and the column when one value is at fault.
+Records count from 1 after the header, so a prompt that spans several lines is
+still one record. Error messages leave out prompts. This command fails on purpose,
+because C1 was reviewed after the chosen date:
+
+```sh
+python retrydeck.py example.csv --today 2026-12-17
+```
+
+```text
+retrydeck.py: error: record 2, column reviewed: date is after 2026-12-17
+```
 
 ## Contribute
 
