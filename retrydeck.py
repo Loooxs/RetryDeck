@@ -4,18 +4,36 @@ from datetime import date
 FIELDS = "id subject prompt reviewed streak minutes"
 
 
+def invalid(record, column, problem):
+    return ValueError(f"record {record}, column {column}: {problem}")
+
+
+def convert(row, record, column, parse, expected):
+    try:
+        return parse(row[column])
+    except ValueError:
+        raise invalid(record, column, f"expected {expected}") from None
+
+
 def analyze(rows, today=None, budget=25, subjects=None):
     day = date.fromisoformat(today) if today else date.today()
     if budget < 1:
         raise ValueError("budget must be positive")
     selected = set(subjects or ())
     due, seen = [], set()
-    for row in rows:
+    for record, row in enumerate(rows, 1):
         key = row["id"]
-        streak, cost = int(row["streak"]), int(row["minutes"])
-        last = date.fromisoformat(row["reviewed"])
-        if key in seen or last > day or streak < 0 or cost < 1:
-            raise ValueError(f"check ID, date, streak and time for {key}")
+        last = convert(row, record, "reviewed", date.fromisoformat, "a YYYY-MM-DD date")
+        streak = convert(row, record, "streak", int, "a whole number")
+        cost = convert(row, record, "minutes", int, "a whole number")
+        if key in seen:
+            raise invalid(record, "id", f"duplicate ID {key!r}")
+        if last > day:
+            raise invalid(record, "reviewed", f"date is after {day}")
+        if streak < 0:
+            raise invalid(record, "streak", "must be zero or more")
+        if cost < 1:
+            raise invalid(record, "minutes", "must be at least 1")
         seen.add(key)
         if selected and row["subject"] not in selected:
             continue
@@ -59,10 +77,13 @@ def load(path):
         if reader.fieldnames != FIELDS.split():
             raise ValueError(f"expected header {','.join(FIELDS.split())}")
         rows = []
-        for row in reader:
-            if None in row or not all(v and v.strip() for v in row.values()):
-                raise ValueError(f"missing or extra field near line {reader.line_num}")
-            rows.append({k: v.strip() for k, v in row.items()})
+        try:
+            for record, row in enumerate(reader, 1):
+                if None in row or not all(v and v.strip() for v in row.values()):
+                    raise ValueError(f"record {record}: missing or extra field near line {reader.line_num}")
+                rows.append({k: v.strip() for k, v in row.items()})
+        except csv.Error as error:
+            raise csv.Error(f"record {len(rows) + 1}: {error}") from None
         if not rows:
             raise ValueError("no data rows")
         return rows
