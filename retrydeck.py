@@ -2,6 +2,7 @@
 from datetime import date
 
 FIELDS = "id subject prompt reviewed streak minutes"
+RESULT_FIELDS = "id result"
 
 
 def analyze(rows, today=None, budget=25, subjects=None):
@@ -35,11 +36,36 @@ def analyze(rows, today=None, budget=25, subjects=None):
     return dict(day=str(day), minutes=budget - remaining, plan=plan, deferred=deferred)
 
 
+def record(rows, results, today=None):
+    day = analyze(rows, today)["day"]  # also checks the original rows
+    known, outcomes = {row["id"] for row in rows}, {}
+    for row in results:
+        key, result = row["id"], row["result"]
+        if key not in known:
+            raise ValueError(f"unknown ID in results: {key}")
+        if key in outcomes:
+            raise ValueError(f"duplicate ID in results: {key}")
+        if result not in ("correct", "missed"):
+            raise ValueError(f"result for {key} must be correct or missed")
+        outcomes[key] = result
+    updated = []
+    for row in rows:
+        row = dict(row)
+        if row["id"] in outcomes:
+            correct = outcomes[row["id"]] == "correct"
+            row.update(reviewed=day, streak=str(int(row["streak"]) + 1 if correct else 0))
+        updated.append(row)
+    return updated
+
+
 def options(parser):
     parser.add_argument("--today", help="YYYY-MM-DD, defaults to local date")
     parser.add_argument("--budget", type=int, default=25, help="minutes")
     parser.add_argument("--subject", dest="subjects", action="append", metavar="SUBJECT",
                         help="include this subject in the plan (repeat for more subjects)")
+    parser.add_argument("--results", metavar="FILE",
+                        help="CSV with id,result columns, each result correct or missed")
+    parser.add_argument("--output", metavar="FILE", help="new CSV for the updated questions")
 
 
 def render(report):
@@ -51,13 +77,13 @@ def render(report):
     return "\n".join(lines)
 
 
-def load(path):
+def load(path, fields=FIELDS):
     import csv
 
     with open(path, encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream, strict=True)
-        if reader.fieldnames != FIELDS.split():
-            raise ValueError(f"expected header {','.join(FIELDS.split())}")
+        if reader.fieldnames != fields.split():
+            raise ValueError(f"expected header {','.join(fields.split())}")
         rows = []
         for row in reader:
             if None in row or not all(v and v.strip() for v in row.values()):
@@ -66,6 +92,24 @@ def load(path):
         if not rows:
             raise ValueError("no data rows")
         return rows
+
+
+def save(path, rows):
+    import csv
+    import os
+
+    with open(path, "x", encoding="utf-8", newline="") as stream:
+        try:
+            writer = csv.DictWriter(stream, FIELDS.split())
+            writer.writeheader()
+            writer.writerows(rows)
+            stream.flush()
+            if load(path) != rows:
+                raise ValueError(f"could not verify {path}")
+        except BaseException:
+            stream.close()
+            os.remove(path)
+            raise
 
 
 def main():
@@ -80,8 +124,16 @@ def main():
     args = vars(parser.parse_args())
     path = args.pop("file")
     as_json = args.pop("json")
+    results, output = args.pop("results"), args.pop("output")
+    if (results is None) != (output is None):
+        parser.error("use --results and --output together")
     try:
-        report = analyze(load(path), **args)
+        rows = load(path)
+        if results is not None:
+            rows = record(rows, load(results, RESULT_FIELDS), args["today"])
+        report = analyze(rows, **args)
+        if output is not None:
+            save(output, rows)
     except (OSError, ValueError, csv.Error, OverflowError) as error:
         parser.error(str(error))
     print(json.dumps(report, indent=2) if as_json else render(report))
