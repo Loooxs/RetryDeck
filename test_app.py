@@ -1,397 +1,360 @@
-import io
 import json
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
 import unittest
-from unittest.mock import patch
-import gapscout as app
+import retrydeck as app
 
 
 class Tests(unittest.TestCase):
     def setUp(self):
         self.rows = app.load("example.csv")
-        self.result = app.analyze(self.rows)
+        self.result = app.analyze(self.rows, "2026-12-23")
 
     def test_json(self):
-        raw = subprocess.check_output([sys.executable, "gapscout.py", "example.csv", "--json"])
+        raw = subprocess.check_output([sys.executable, "retrydeck.py", "example.csv", "--json", "--today", "2026-12-23"])
         self.assertEqual(json.loads(raw), self.result)
 
     def test_wrong_header(self):
         with self.assertRaises(ValueError):
             app.load("README.md")
 
-    def test_merge(self):
-        self.assertEqual(self.result[0], dict(day="Mon", start="11:00", end="12:30", minutes=90))
+    def plan(self, budget=20):
+        return app.analyze(self.rows, "2026-12-23", budget)
 
-    def test_boundary(self):
-        self.assertEqual(self.result[1]["minutes"], 60)
+    def test_fit(self):
+        self.assertEqual(self.plan()["minutes"], 17)
 
-    def test_blocked(self):
-        self.assertFalse(any(s["day"] == "Wed" for s in self.result))
+    def test_order(self):
+        self.assertEqual([i["id"] for i in self.plan()["plan"]], ["M1", "B1"])
 
-    def test_clip(self):
-        self.assertEqual(app.analyze(self.rows, "11:30", "12:30")[0]["minutes"], 60)
+    def test_defer(self):
+        self.assertEqual(self.plan()["deferred"], ["C1"])
 
-    def test_bad_clock(self):
+    def test_full(self):
+        self.assertEqual(self.plan(27)["deferred"], [])
+
+    def test_duplicate(self):
         with self.assertRaises(ValueError):
-            app.minutes("24:01")
+            app.analyze(self.rows * 2, "2026-12-23")
 
 
-class DaysTests(unittest.TestCase):
+class SubjectTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        path = Path(directory.name) / "schedule.csv"
-        path.write_text("person,day,start,end\nAlex,Mon,09:00,10:00\n", encoding="utf-8")
-        self.command = [sys.executable, "gapscout.py", str(path), "--days"]
+        self.path = directory.name + "/questions.csv"
+        with open(self.path, "w", encoding="utf-8", newline="") as stream:
+            stream.write(
+                "id,subject,prompt,reviewed,streak,minutes\n"
+                "M1,Math,Find the slope,2026-12-18,0,20\n"
+                "C1,Chemistry,Name an element,2026-12-20,0,10\n"
+                "B1,Biology,Label a cell,2026-12-21,0,5\n"
+            )
+        self.rows = app.load(self.path)
 
-    def test_days_in_week_order(self):
-        output = subprocess.check_output(self.command + ["Wed,Mon"], text=True)
-        self.assertEqual([line.split()[0] for line in output.splitlines()], ["Mon", "Wed"])
+    def test_chemistry_gets_full_budget(self):
+        report = app.analyze(self.rows, "2026-12-23", 20, subjects=["Chemistry"])
+        self.assertEqual([item["id"] for item in report["plan"]], ["C1"])
+        self.assertEqual(report["minutes"], 10)
+        self.assertEqual(report["deferred"], [])
 
-    def test_repeated_free_day_json(self):
-        output = subprocess.check_output(self.command + ["Wed,Wed", "--json"])
-        self.assertEqual(json.loads(output), [
-            dict(day="Wed", start="09:00", end="18:00", minutes=540)
+    def test_repeated_subjects_cli(self):
+        raw = subprocess.check_output([
+            sys.executable, "retrydeck.py", self.path, "--today", "2026-12-23",
+            "--budget", "20", "--subject", "Biology", "--subject", "Chemistry",
+            "--subject", "Biology", "--json",
         ])
+        report = json.loads(raw)
+        self.assertEqual([item["id"] for item in report["plan"]], ["C1", "B1"])
+        self.assertEqual(report["minutes"], 15)
+        self.assertEqual(report["deferred"], [])
 
-    def test_invalid_days(self):
-        for value in ("Mon,Foo", "Mon,,Wed", ",Mon", "Wed,", ""):
-            with self.subTest(value=value):
-                result = subprocess.run(self.command + [value], capture_output=True, text=True)
-                self.assertEqual(result.returncode, 2)
-                self.assertIn("argument --days:", result.stderr)
+    def test_only_selected_questions_deferred(self):
+        report = app.analyze(self.rows, "2026-12-23", 5, subjects=["Chemistry"])
+        self.assertEqual(report["deferred"], ["C1"])
+
+    def test_unknown_subject(self):
+        report = app.analyze(self.rows, "2026-12-23", subjects=["History"])
+        self.assertEqual(report, dict(day="2026-12-23", minutes=0, plan=[], deferred=[]))
 
 
-class RosterTests(unittest.TestCase):
+class CountTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.path = Path(directory.name) / "schedule.csv"
-        self.path.write_text(
-            "person,day,start,end\n"
-            "Sam,Tue,10:00,14:00\n"
-            "Alex,Mon,08:30,10:30\n"
-            "Alex,Wed,09:00,18:00\n"
-            "Alex,Fri,07:00,08:00\n"
-            "Sam,Mon,10:00,11:00\n"
-            "Alex,Mon,08:30,10:30\n",
-            encoding="utf-8",
-        )
-        self.command = [sys.executable, "gapscout.py", str(self.path), "--roster"]
-
-    def test_distinct_days_and_sorted_names(self):
-        output = subprocess.check_output(self.command, text=True)
-        self.assertEqual(output.splitlines(), ["Alex: 3 busy days", "Sam: 2 busy days"])
-
-    def test_roster_ignores_time_clipping_and_day_filter(self):
-        output = subprocess.check_output(
-            self.command + ["--start", "15:00", "--end", "16:00", "--days", "Wed"],
-            text=True,
-        )
-        self.assertEqual(output.splitlines(), ["Alex: 3 busy days", "Sam: 2 busy days"])
-
-    def test_single_busy_day(self):
-        self.path.write_text(
-            "person,day,start,end\nLee,Sun,09:00,10:00\nLee,Sun,11:00,12:00\n",
-            encoding="utf-8",
-        )
-        self.assertEqual(subprocess.check_output(self.command, text=True).strip(),
-                         "Lee: 1 busy day")
-
-    def test_invalid_meeting_rejected(self):
-        self.path.write_text(
-            "person,day,start,end\nAlex,Mon,08:00,07:00\n", encoding="utf-8"
-        )
-        result = subprocess.run(self.command, capture_output=True, text=True)
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("invalid meeting", result.stderr)
-        self.assertEqual(result.stdout, "")
-
-    def test_roster_and_json_are_mutually_exclusive(self):
-        result = subprocess.run(self.command + ["--json"], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 2)
-        self.assertEqual(result.stdout, "")
-        self.assertIn("not allowed with argument", result.stderr)
-
-
-class LongestTests(unittest.TestCase):
-    def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        path = Path(directory.name) / "schedule.csv"
-        path.write_text(
-            "person,day,start,end\n"
-            "Alex,Tue,09:00,12:00\n"
-            "Alex,Wed,09:00,10:00\n"
-            "Alex,Mon,11:00,12:00\n",
-            encoding="utf-8",
-        )
+        self.path = directory.name + "/questions.csv"
+        with open(self.path, "w", encoding="utf-8", newline="") as stream:
+            stream.write(
+                "id,subject,prompt,reviewed,streak,minutes\n"
+                "M1,Math,Find the slope,2026-12-17,1,12\n"
+                "C1,Chemistry,Name an element,2026-12-21,0,10\n"
+                "B1,Biology,Label a cell,2026-12-16,2,5\n"
+                "P1,Physics,Find acceleration,2026-12-21,1,8\n"
+            )
+        self.rows = app.load(self.path)
         self.command = [
-            sys.executable, "gapscout.py", str(path),
-            "--start", "09:00", "--end", "14:00", "--days", "Wed,Tue,Mon",
-        ]
-        self.ranked = [
-            dict(day="Wed", start="10:00", end="14:00", minutes=240),
-            dict(day="Mon", start="09:00", end="11:00", minutes=120),
-            dict(day="Mon", start="12:00", end="14:00", minutes=120),
-            dict(day="Tue", start="12:00", end="14:00", minutes=120),
+            sys.executable, "retrydeck.py", self.path, "--today", "2026-12-23"
         ]
 
-    def test_tie_at_cutoff_json(self):
-        output = subprocess.check_output(self.command + ["--longest", "3", "--json"])
-        self.assertEqual(json.loads(output), self.ranked[:3])
+    def test_count_one(self):
+        report = app.analyze(self.rows, "2026-12-23", 20, count=1)
+        self.assertEqual([item["id"] for item in report["plan"]], ["M1"])
+        self.assertEqual(report["minutes"], 12)
+        self.assertEqual(report["deferred"], ["C1", "B1"])
 
-    def test_larger_than_result_count(self):
-        output = subprocess.check_output(self.command + ["--longest", "20", "--json"])
-        self.assertEqual(json.loads(output), self.ranked)
+    def test_oversized_question_does_not_use_count_cli(self):
+        raw = subprocess.check_output(
+            self.command + ["--budget", "10", "--count", "1", "--json"]
+        )
+        report = json.loads(raw)
+        self.assertEqual([item["id"] for item in report["plan"]], ["C1"])
+        self.assertEqual(report["minutes"], 10)
+        self.assertEqual(report["deferred"], ["M1", "B1"])
 
-    def test_ranked_text(self):
-        output = subprocess.check_output(self.command + ["--longest", "2"], text=True)
+    def test_large_count_preserves_plan(self):
         self.assertEqual(
-            output.splitlines(),
-            ["Wed  10:00 – 14:00  (240 min)", "Mon  09:00 – 11:00  (120 min)"],
+            app.analyze(self.rows, "2026-12-23", 20, count=10),
+            app.analyze(self.rows, "2026-12-23", 20),
         )
 
-    def test_empty_result(self):
-        output = subprocess.check_output(
-            self.command + ["--minimum", "301", "--longest", "2", "--json"]
+    def test_count_with_subject_filter(self):
+        report = app.analyze(
+            self.rows, "2026-12-23", 20,
+            subjects=["Chemistry", "Biology"], count=1,
         )
-        self.assertEqual(json.loads(output), [])
+        self.assertEqual([item["id"] for item in report["plan"]], ["C1"])
+        self.assertEqual(report["deferred"], ["B1"])
 
-    def test_invalid_limits(self):
-        for value in ("0", "-1"):
-            with self.subTest(value=value):
+    def test_invalid_count(self):
+        for count in (0, -1):
+            with self.subTest(count=count):
+                with self.assertRaisesRegex(ValueError, "count must be positive"):
+                    app.analyze(self.rows, "2026-12-23", count=count)
                 result = subprocess.run(
-                    self.command + ["--longest", value], capture_output=True, text=True
+                    self.command + ["--count", str(count)], capture_output=True, text=True
                 )
                 self.assertEqual(result.returncode, 2)
-                self.assertIn("--longest must be positive", result.stderr)
+                self.assertIn("count must be positive", result.stderr)
 
-    def test_roster_conflict(self):
-        result = subprocess.run(
-            self.command + ["--longest", "2", "--roster"], capture_output=True, text=True
-        )
+
+class MarkdownTests(unittest.TestCase):
+    def test_example_cli(self):
+        output = subprocess.check_output([
+            sys.executable, "retrydeck.py", "example.csv", "--today", "2026-12-23",
+            "--budget", "20", "--markdown",
+        ], text=True)
+        self.assertEqual(output.count("- [ ] "), 2)
+        for key in ("M1", "B1"):
+            self.assertEqual(output.count(key), 1)
+        for key in ("C1", "P1"):
+            self.assertNotIn(key, output)
+
+    def test_grouping_and_escaping(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = folder + "/questions.csv"
+            with open(path, "w", encoding="utf-8", newline="") as stream:
+                stream.write(
+                    "id,subject,prompt,reviewed,streak,minutes\n"
+                    'A_1,Z*,"[link](url)\n- [ ] <tag>",2026-12-18,0,2\n'
+                    "B,Art,Sketch,2026-12-19,0,3\n"
+                    "C,Z*,Review,2026-12-20,0,4\n"
+                )
+            report = app.analyze(app.load(path), "2026-12-23")
+        lines = app.render_markdown(report).splitlines()
+        self.assertEqual([line for line in lines if line.startswith("## ")],
+                         [r"## Z\*", "## Art"])
+        self.assertEqual([line for line in lines if line.startswith("- ")], [
+            r"- [ ] A\_1 (2 min) — \[link\]\(url\) - \[ \] \<tag\>",
+            "- [ ] C (4 min) — Review",
+            "- [ ] B (3 min) — Sketch",
+        ])
+
+    def test_empty_plan(self):
+        report = app.analyze(app.load("example.csv"), "2026-12-23", budget=1)
+        output = app.render_markdown(report)
+        self.assertIn("No questions scheduled.", output)
+        self.assertNotIn("- [ ]", output)
+        self.assertNotIn("## ", output)
+        for key in report["deferred"]:
+            self.assertNotIn(key, output)
+
+    def test_conflicting_modes_cli(self):
+        result = subprocess.run([
+            sys.executable, "retrydeck.py", "example.csv", "--markdown", "--json",
+        ], capture_output=True, text=True)
         self.assertEqual(result.returncode, 2)
-        self.assertIn("--longest cannot be combined with --roster", result.stderr)
+        self.assertIn("not allowed with argument", result.stderr)
+        self.assertEqual(result.stdout, "")
 
 
-class AmPmTests(unittest.TestCase):
+class ExplainTests(unittest.TestCase):
     def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        path = Path(directory.name) / "schedule.csv"
-        path.write_text(
-            "person,day,start,end\n"
-            "Alex,Mon,12:00,13:00\n"
-            "Alex,Tue,00:00,09:05\n",
-            encoding="utf-8",
-        )
         self.command = [
-            sys.executable, "gapscout.py", str(path),
-            "--start", "00:00", "--end", "24:00", "--days", "Mon,Tue",
+            sys.executable, "retrydeck.py", "example.csv",
+            "--today", "2026-12-23", "--budget", "20",
         ]
 
-    def test_midnight_noon_and_next_midnight_cli(self):
-        output = subprocess.check_output(self.command + ["--am-pm"], text=True)
-        self.assertEqual(output.splitlines(), [
-            "Mon  12 AM – 12 PM  (720 min)",
-            "Mon  1 PM – 12 AM (next day)  (660 min)",
-            "Tue  9:05 AM – 12 AM (next day)  (895 min)",
+    def test_explain_example_cli(self):
+        output = subprocess.check_output(self.command + ["--explain"], text=True)
+        self.assertIn("Most overdue first. Ties go to the lower streak, then ascending ID.", output)
+        self.assertIn("M1 (12 min) Analysis — Prove a convergent sequence is bounded\n"
+                      "    3 days overdue, streak 1", output)
+        self.assertTrue(output.endswith("Due but deferred: C1\n"))
+
+    def test_due_today_with_zero_streak(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = folder + "/questions.csv"
+            with open(path, "w", encoding="utf-8", newline="") as stream:
+                stream.write(
+                    "id,subject,prompt,reviewed,streak,minutes\n"
+                    "A,Math,Add,2026-12-22,0,2\n"
+                    "B,Math,Subtract,2026-12-21,0,3\n"
+                )
+            report = app.analyze(app.load(path), "2026-12-23")
+        self.assertEqual(app.render(report),
+                         "2026-12-23 • 5 minutes planned\n"
+                         "[ ] B (3 min) Math — Subtract\n"
+                         "[ ] A (2 min) Math — Add")
+        output = app.render(report, explain=True)
+        self.assertIn("1 day overdue, streak 0", output)
+        self.assertIn("Due today (0 days overdue), streak 0", output)
+
+    def test_explain_preserves_exports(self):
+        for mode in ("--json", "--markdown"):
+            with self.subTest(mode=mode):
+                expected = subprocess.check_output(self.command + [mode])
+                self.assertEqual(subprocess.check_output(self.command + [mode, "--explain"]),
+                                 expected)
+
+
+class RemainingTests(unittest.TestCase):
+    def test_example_remaining_cli(self):
+        output = subprocess.check_output([
+            sys.executable, "retrydeck.py", "example.csv", "--today", "2026-12-23",
+            "--budget", "20",
+        ], text=True)
+        self.assertEqual(output.splitlines()[-2:], ["3 minutes remaining", "Due but deferred: C1"])
+
+    def test_remaining_boundaries_cli(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = folder + "/questions.csv"
+            with open(path, "w", encoding="utf-8", newline="") as stream:
+                stream.write("id,subject,prompt,reviewed,streak,minutes\n"
+                             "A,Math,Add,2026-12-22,0,5\n")
+            for budget, planned, remaining in [(5, 5, "0 minutes"), (4, 0, "4 minutes"),
+                                                (6, 5, "1 minute")]:
+                with self.subTest(budget=budget):
+                    output = subprocess.check_output([
+                        sys.executable, "retrydeck.py", path, "--today", "2026-12-23",
+                        "--budget", str(budget),
+                    ], text=True)
+                    self.assertIn(f"{planned} minutes planned", output)
+                    self.assertIn(f"{remaining} remaining", output.splitlines())
+
+
+class BacklogTests(unittest.TestCase):
+    def test_backlog_independent_of_budget_cli(self):
+        for budget, planned in [(1, 0), (20, 17), (30, 27)]:
+            with self.subTest(budget=budget):
+                output = subprocess.check_output([
+                    sys.executable, "retrydeck.py", "example.csv", "--today", "2026-12-23",
+                    "--budget", str(budget), "--backlog",
+                ], text=True)
+                self.assertIn(f"{planned} minutes planned", output)
+                self.assertEqual(output.splitlines().count("Backlog: 27 minutes due"), 1)
+                self.assertNotIn("P1", output)
+
+    def test_filtered_backlog_with_count(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = folder + "/questions.csv"
+            with open(path, "w", encoding="utf-8", newline="") as stream:
+                stream.write(
+                    "id,subject,prompt,reviewed,streak,minutes\n"
+                    "A,Math,Add,2026-12-21,0,3\n"
+                    "B,Math,Divide,2026-12-22,0,4\n"
+                    "C,Math,Subtract,2026-12-23,0,5\n"
+                    "D,Art,Sketch,2026-12-22,0,9\n"
+                )
+            command = [sys.executable, "retrydeck.py", path, "--today", "2026-12-23",
+                       "--count", "1", "--subject", "Math"]
+            plain = subprocess.check_output(command, text=True)
+            self.assertIn("Due but deferred: B", plain)
+            self.assertNotIn("Backlog", plain)
+            self.assertEqual(subprocess.check_output(command + ["--backlog"], text=True),
+                             plain + "Backlog: 7 minutes due\n")
+
+    def test_no_questions_due(self):
+        output = subprocess.check_output([
+            sys.executable, "retrydeck.py", "example.csv", "--today", "2026-12-23",
+            "--subject", "Physics", "--backlog",
+        ], text=True)
+        self.assertIn("Backlog: 0 minutes due", output)
+
+    def test_backlog_preserves_exports(self):
+        for mode in ("--json", "--markdown"):
+            with self.subTest(mode=mode):
+                command = [sys.executable, "retrydeck.py", "example.csv", "--today", "2026-12-23", mode]
+                self.assertEqual(subprocess.check_output(command + ["--backlog"]),
+                                 subprocess.check_output(command))
+
+
+class TomorrowTests(unittest.TestCase):
+    def test_example_preview_cli(self):
+        command = [sys.executable, "retrydeck.py", "example.csv",
+                   "--today", "2026-12-23", "--budget", "20", "--backlog"]
+        plain = subprocess.check_output(command, text=True)
+        preview = subprocess.check_output(command + ["--tomorrow"], text=True)
+        self.assertNotIn("P1", plain)
+        self.assertIn("17 minutes planned", plain)
+        self.assertIn("Backlog: 27 minutes due", plain)
+        self.assertTrue(preview.startswith(plain + "\nDue tomorrow:\n"))
+        self.assertEqual(preview.count("P1"), 1)
+        self.assertIn("P1 (8 min) Physics", preview)
+
+    def test_preview_is_only_one_day_ahead(self):
+        for day, expected in (("2026-12-22", "No questions due tomorrow."),
+                              ("2026-12-23", "P1 (8 min) Physics"),
+                              ("2026-12-24", "No questions due tomorrow.")):
+            with self.subTest(day=day):
+                output = subprocess.check_output([
+                    sys.executable, "retrydeck.py", "example.csv", "--today", day,
+                    "--subject", "Physics", "--tomorrow",
+                ], text=True)
+                section = output.split("Due tomorrow:\n", 1)[1]
+                self.assertIn(expected, section)
+                if day == "2026-12-24":
+                    self.assertIn("[ ] P1", output.split("Due tomorrow:")[0])
+                else:
+                    self.assertIn("0 minutes planned", output)
+
+    def test_year_rollover_and_filters(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = folder + "/questions.csv"
+            with open(path, "w", encoding="utf-8", newline="") as stream:
+                stream.write(
+                    "id,subject,prompt,reviewed,streak,minutes\n"
+                    "A,Math,Add,2026-12-31,0,5\n"
+                    "B,Math,Divide,2026-12-29,1,6\n"
+                    "C,Math,Subtract,2026-12-30,1,7\n"
+                    "D,Art,Sketch,2026-12-31,0,8\n"
+                    "E,Math,Multiply,2026-12-30,0,2\n"
+                )
+            output = subprocess.check_output([
+                sys.executable, "retrydeck.py", path, "--today", "2026-12-31",
+                "--budget", "1", "--count", "1", "--subject", "Math", "--tomorrow",
+            ], text=True)
+        self.assertIn("0 minutes planned", output)
+        self.assertIn("Due but deferred: E", output)
+        self.assertEqual(output.split("Due tomorrow:\n")[1].splitlines(), [
+            "A (5 min) Math — Add",
+            "B (6 min) Math — Divide",
         ])
 
-    def test_json_unchanged(self):
-        original = subprocess.check_output(self.command + ["--json"])
-        formatted = subprocess.check_output(self.command + ["--json", "--am-pm"])
-        self.assertEqual(formatted, original)
-
-    def test_render_does_not_modify_slots(self):
-        slots = [dict(day="Mon", start="12:05", end="13:10", minutes=65)]
-        self.assertEqual(app.render(slots, am_pm=True), "Mon  12:05 PM – 1:10 PM  (65 min)")
-        self.assertEqual(app.render(slots), "Mon  12:05 – 13:10  (65 min)")
-
-    def test_ranked_output(self):
-        output = subprocess.check_output(
-            self.command + ["--longest", "1", "--am-pm"], text=True
-        )
-        self.assertEqual(output.strip(), "Tue  9:05 AM – 12 AM (next day)  (895 min)")
-
-    def test_empty_output(self):
-        output = subprocess.check_output(
-            self.command + ["--minimum", "1441", "--am-pm"], text=True
-        )
-        self.assertEqual(output.strip(),
-                         "No shared windows. Largest available gap: 895 min. Try --minimum 895.")
-
-    def test_roster_unchanged(self):
-        original = subprocess.check_output(self.command + ["--roster"])
-        formatted = subprocess.check_output(self.command + ["--roster", "--am-pm"])
-        self.assertEqual(formatted, original)
-
-
-class SummaryTests(unittest.TestCase):
-    def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        path = Path(directory.name) / "schedule.csv"
-        path.write_text(
-            "person,day,start,end\n"
-            "Alex,Mon,09:00,11:00\n"
-            "Alex,Mon,12:30,18:00\n"
-            "Alex,Tue,10:00,14:00\n"
-            "Alex,Wed,09:00,18:00\n",
-            encoding="utf-8",
-        )
-        self.command = [sys.executable, "gapscout.py", str(path), "--summary"]
-        self.expected = dict(Mon=90, Tue=300, Wed=0, Thu=540, Fri=540, Sat=540, Sun=540)
-
-    def test_daily_totals_text(self):
-        output = subprocess.check_output(self.command, text=True)
-        self.assertEqual(output.splitlines(), [
-            f"{day}: {total} min" for day, total in self.expected.items()
-        ])
-
-    def test_daily_totals_json(self):
-        output = subprocess.check_output(self.command + ["--json"])
-        report = json.loads(output)
-        self.assertEqual(report, self.expected)
-        self.assertEqual(list(report), app.DAYS)
-
-    def test_minimum_excludes_short_windows(self):
-        output = subprocess.check_output(self.command + ["--minimum", "91", "--json"])
-        self.assertEqual(json.loads(output), dict(self.expected, Mon=0, Tue=240))
-
-    def test_no_qualifying_windows(self):
-        output = subprocess.check_output(self.command + ["--minimum", "541", "--json"])
-        self.assertEqual(json.loads(output), dict.fromkeys(app.DAYS, 0))
-
-    def test_selected_days_include_zero(self):
-        output = subprocess.check_output(self.command + ["--days", "Wed,Mon", "--json"])
-        self.assertEqual(list(json.loads(output).items()), [("Mon", 90), ("Wed", 0)])
-
-    def test_summary_conflicts(self):
-        for flags in (["--roster"], ["--longest", "1"]):
-            with self.subTest(flags=flags):
-                result = subprocess.run(self.command + flags, capture_output=True, text=True)
-                self.assertEqual(result.returncode, 2)
-                self.assertIn("--summary cannot be combined", result.stderr)
-
-
-class EmptyResultTests(unittest.TestCase):
-    def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.path = Path(directory.name) / "schedule.csv"
-        self.command = [sys.executable, "gapscout.py", str(self.path)]
-
-    def write_schedule(self, meetings):
-        self.path.write_text(
-            "person,day,start,end\n" + "".join(
-                f"Alex,{day},{start},{end}\n" for day, start, end in meetings
-            ),
-            encoding="utf-8",
-        )
-
-    def test_fully_blocked_week(self):
-        self.write_schedule((day, "09:00", "18:00") for day in app.DAYS)
-        output = subprocess.check_output(self.command, text=True)
-        self.assertEqual(output.strip(), "No shared windows. Largest available gap: 0 min.")
-
-    def test_59_minute_opening_cli(self):
-        self.write_schedule([("Mon", "09:00", "17:01")])
-        output = subprocess.check_output(self.command + ["--days", "Mon"], text=True)
-        self.assertEqual(output.strip(),
-                         "No shared windows. Largest available gap: 59 min. Try --minimum 59.")
-
-    def test_meetings_outside_chosen_bounds(self):
-        self.write_schedule([("Mon", "07:00", "09:00"), ("Mon", "10:00", "11:00")])
-        output = subprocess.check_output(
-            self.command + ["--days", "Mon", "--end", "10:00", "--minimum", "61"],
-            text=True,
-        )
-        self.assertEqual(output.strip(),
-                         "No shared windows. Largest available gap: 60 min. Try --minimum 60.")
-
-    def test_clipped_and_overlapping_meetings(self):
-        self.write_schedule([
-            ("Mon", "08:00", "09:10"),
-            ("Mon", "09:05", "09:20"),
-            ("Mon", "09:45", "11:00"),
-        ])
-        output = subprocess.check_output(
-            self.command + ["--days", "Mon", "--end", "10:00"], text=True
-        )
-        self.assertEqual(output.strip(),
-                         "No shared windows. Largest available gap: 25 min. Try --minimum 25.")
-
-    def test_empty_json_and_summary_unchanged(self):
-        self.write_schedule([("Mon", "09:00", "17:01")])
-        raw = subprocess.check_output(self.command + ["--days", "Mon", "--json"])
-        self.assertEqual(raw, b"[]\n")
-        raw = subprocess.check_output(
-            self.command + ["--days", "Mon", "--summary", "--json"]
-        )
-        self.assertEqual(json.loads(raw), {"Mon": 0})
-
-
-class StdinTests(unittest.TestCase):
-    def setUp(self):
-        self.command = [sys.executable, "-X", "utf8", "gapscout.py", "-", "--json"]
-
-    def test_example_pipe_matches_file_json(self):
-        expected = subprocess.check_output(
-            [sys.executable, "gapscout.py", "example.csv", "--json"]
-        )
-        output = subprocess.check_output(self.command, input=Path("example.csv").read_bytes())
-        self.assertEqual(output, expected)
-
-    def test_wrong_header(self):
-        result = subprocess.run(self.command, input="wrong,day,start,end\n",
-                                capture_output=True, text=True)
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("expected header", result.stderr)
-        self.assertEqual(result.stdout, "")
-
-    def test_short_row(self):
-        result = subprocess.run(self.command, input="person,day,start,end\nAlex,Mon,09:00\n",
-                                capture_output=True, text=True)
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("missing or extra field", result.stderr)
-        self.assertEqual(result.stdout, "")
-
-    def test_malformed_csv_and_no_rows(self):
-        for data, error in (
-            ('person,day,start,end\n"Alex,Mon,09:00,10:00\n', "unexpected end of data"),
-            ("person,day,start,end\n", "no data rows"),
-        ):
-            with self.subTest(data=data):
-                result = subprocess.run(self.command, input=data, capture_output=True, text=True)
-                self.assertEqual(result.returncode, 2)
-                self.assertIn(error, result.stderr)
-                self.assertEqual(result.stdout, "")
-
-    def test_bom_and_quoted_header_match_file(self):
-        data = '\ufeff"person",day,start,end\r\n"Alex, Jr.",Mon,09:00,10:00\r\n'
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "schedule.csv"
-            path.write_bytes(data.encode("utf-8"))
-            expected = subprocess.check_output(
-                [sys.executable, "gapscout.py", str(path), "--json"]
-            )
-        output = subprocess.check_output(self.command, input=data.encode("utf-8"))
-        self.assertEqual(output, expected)
-
-    def test_stdin_stays_open(self):
-        for data in ("person,day,start,end\nAlex,Mon,09:00,10:00\n", "wrong\n"):
-            with self.subTest(data=data):
-                with io.StringIO(data) as stream, patch("sys.stdin", stream):
-                    if data.startswith("person"):
-                        self.assertEqual(app.load("-"), [
-                            dict(person="Alex", day="Mon", start="09:00", end="10:00")
-                        ])
-                    else:
-                        with self.assertRaises(ValueError):
-                            app.load("-")
-                    self.assertFalse(stream.closed)
+    def test_preview_preserves_exports(self):
+        for mode in ("--json", "--markdown"):
+            with self.subTest(mode=mode):
+                command = [sys.executable, "retrydeck.py", "example.csv",
+                           "--today", "2026-12-23", mode]
+                self.assertEqual(subprocess.check_output(command + ["--tomorrow"]),
+                                 subprocess.check_output(command))
