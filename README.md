@@ -102,6 +102,17 @@ python retrydeck.py example.csv --today 2026-12-23 --duplicates
 
 The example has no repeated prompts, so it prints `none`.
 
+Use `--week` to also list cards by their next due date for seven days, starting
+with `--today`. Overdue cards go on the first day. The list ignores the budget
+and assumes no reviews happen, so each card appears at most once. With
+`--subject` it only covers those subjects. JSON output adds a `week` key.
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --week
+```
+
+M1, C1 and B1 are listed on December 23 and P1 on December 24.
+
 ## Bring your own data
 
 Copy the header exactly and replace the example rows. Use UTF-8 CSV.
