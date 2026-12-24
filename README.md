@@ -39,6 +39,18 @@ python retrydeck.py example.csv --today 2026-12-23 --budget 10 --count 1
 The first command schedules M1 only; the second skips M1 (12 minutes) and
 schedules C1 (10 minutes) instead.
 
+Use `--maximize` to review as many questions as the budget allows:
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 15
+python retrydeck.py example.csv --today 2026-12-23 --budget 15 --maximize
+```
+
+The first command schedules only M1 (12 minutes). The second schedules C1 and
+B1 instead (15 minutes). If several plans have the same number of questions,
+the one with the most total overdue days wins. Long questions can keep getting
+skipped in this mode. It works with `--subject` and `--count`.
+
 ## Bring your own data
 
 Copy the header exactly and replace the example rows. Use UTF-8 CSV.

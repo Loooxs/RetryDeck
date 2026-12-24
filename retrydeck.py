@@ -4,7 +4,29 @@ from datetime import date
 FIELDS = "id subject prompt reviewed streak minutes"
 
 
-def analyze(rows, today=None, budget=25, subjects=None, count=None):
+def fit_most(cards, budget, count=None):
+    """Pick the most cards that fit, then the most overdue days."""
+    budget = min(budget, sum(card["minutes"] for card in cards))
+    most = len(cards) if count is None else min(count, len(cards))
+    # best[n] maps minutes used by n cards to (overdue days, chosen cards).
+    best = [{0: (0, ())}] + [{} for _ in range(most)]
+    for card in cards:
+        for n in range(most, 0, -1):
+            for used, (days, chosen) in best[n - 1].items():
+                total = used + card["minutes"]
+                score = days + card["days_overdue"]
+                if total <= budget and score > best[n].get(total, (-1,))[0]:
+                    best[n][total] = (score, (card["id"], chosen))
+    options = next(level for level in reversed(best) if level)
+    used = min(options, key=lambda minutes: (-options[minutes][0], minutes))
+    ids, chosen = set(), options[used][1]
+    while chosen:
+        ids.add(chosen[0])
+        chosen = chosen[1]
+    return ids
+
+
+def analyze(rows, today=None, budget=25, subjects=None, count=None, maximize=False):
     day = date.fromisoformat(today) if today else date.today()
     if budget < 1:
         raise ValueError("budget must be positive")
@@ -28,8 +50,13 @@ def analyze(rows, today=None, budget=25, subjects=None, count=None):
                             minutes=cost, days_overdue=overdue, streak=streak))
     plan, deferred = [], []
     remaining = budget
+    chosen = fit_most(due, budget, count) if maximize else None
     for item in sorted(due, key=lambda x: (-x["days_overdue"], x["streak"], x["id"])):
-        if item["minutes"] <= remaining and (count is None or len(plan) < count):
+        if maximize:
+            fits = item["id"] in chosen
+        else:
+            fits = item["minutes"] <= remaining and (count is None or len(plan) < count)
+        if fits:
             plan.append(item)
             remaining -= item["minutes"]
         else:
@@ -41,6 +68,8 @@ def options(parser):
     parser.add_argument("--today", help="YYYY-MM-DD, defaults to local date")
     parser.add_argument("--budget", type=int, default=25, help="minutes")
     parser.add_argument("--count", type=int, help="maximum number of scheduled questions")
+    parser.add_argument("--maximize", action="store_true",
+                        help="fit as many questions as possible, then the most overdue days")
     parser.add_argument("--subject", dest="subjects", action="append", metavar="SUBJECT",
                         help="include this subject in the plan (repeat for more subjects)")
 
