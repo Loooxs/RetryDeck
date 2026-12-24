@@ -39,6 +39,23 @@ python retrydeck.py example.csv --today 2026-12-23 --budget 10 --count 1
 The first command schedules M1 only; the second skips M1 (12 minutes) and
 schedules C1 (10 minutes) instead.
 
+Use `--progress` to save a session and pick it up again later:
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 20 --progress session.json
+python retrydeck.py example.csv --today 2026-12-23 --progress session.json --done M1
+```
+
+The first command saves the plan with M1 and B1. The second marks M1 as done and
+shows only B1. Running it again without `--done` shows what is left. Repeat
+`--done` to mark more than one card.
+
+While the file exists, the saved plan is used, even on a later day. Changing
+`--budget`, `--count` or `--subject` has no effect on it. Use a new file name to
+start a new plan. The deck is checked each time. You get a warning if a prompt
+in the plan changed or a card was removed. The file stays on your computer and
+contains your prompts.
+
 ## Bring your own data
 
 Copy the header exactly and replace the example rows. Use UTF-8 CSV.
