@@ -89,6 +89,19 @@ Subjects appear in the order they first occur in the plan. This example
 lists M1 under Analysis and B1 under Biology. It omits deferred C1 and
 not-yet-due P1. Choose either `--markdown` or `--json` for a single run.
 
+## More options
+
+Use `--duplicates` to also list questions in the same subject that have the same
+prompt. Case and extra spaces are ignored, but punctuation counts. It checks the
+whole deck, not only cards that are due, and never changes your file. With
+`--subject` it only checks those subjects. JSON output adds a `duplicates` key.
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --duplicates
+```
+
+The example has no repeated prompts, so it prints `none`.
+
 ## Bring your own data
 
 Copy the header exactly and replace the example rows. Use UTF-8 CSV.

@@ -4,12 +4,22 @@ from datetime import date
 FIELDS = "id subject prompt reviewed streak minutes"
 
 
-def analyze(rows, today=None, budget=25, subjects=None, count=None):
-    report, _, _ = _analyze_with_details(rows, today, budget, subjects, count)
+def find_duplicates(rows):
+    """Group IDs whose prompts match within a subject, ignoring case and spacing."""
+    groups = {}
+    for row in rows:
+        prompt = " ".join(row["prompt"].split()).casefold()
+        groups.setdefault((row["subject"], prompt), []).append(row["id"])
+    return [dict(subject=subject, ids=ids)
+            for (subject, _), ids in groups.items() if len(ids) > 1]
+
+
+def analyze(rows, today=None, budget=25, subjects=None, count=None, **details):
+    report, _, _ = _analyze_with_details(rows, today, budget, subjects, count, **details)
     return report
 
 
-def _analyze_with_details(rows, today, budget, subjects, count):
+def _analyze_with_details(rows, today, budget, subjects, count, duplicates=False):
     day = date.fromisoformat(today) if today else date.today()
     if budget < 1:
         raise ValueError("budget must be positive")
@@ -45,6 +55,9 @@ def _analyze_with_details(rows, today, budget, subjects, count):
         else:
             deferred.append(item["id"])
     report = dict(day=str(day), minutes=budget - remaining, plan=plan, deferred=deferred)
+    if duplicates:
+        report["duplicates"] = find_duplicates(
+            row for row in rows if not selected or row["subject"] in selected)
     return report, due_minutes, sorted(tomorrow, key=lambda x: (x["streak"], x["id"]))
 
 
@@ -54,6 +67,8 @@ def options(parser):
     parser.add_argument("--count", type=int, help="maximum number of scheduled questions")
     parser.add_argument("--subject", dest="subjects", action="append", metavar="SUBJECT",
                         help="include this subject in the plan (repeat for more subjects)")
+    parser.add_argument("--duplicates", action="store_true",
+                        help="also list repeated prompts within a subject")
 
 
 def render(report, explain=False, *, budget=None, backlog=None, tomorrow=None):
@@ -83,6 +98,12 @@ def render(report, explain=False, *, budget=None, backlog=None, tomorrow=None):
             lines.append("No questions due tomorrow.")
         for item in tomorrow:
             lines.append(f"{item['id']} ({item['minutes']} min) {item['subject']} — {item['prompt']}")
+    if "duplicates" in report:
+        lines.append("Repeated prompts:")
+        lines.extend(f"  {group['subject']}: {', '.join(group['ids'])}"
+                     for group in report["duplicates"])
+        if not report["duplicates"]:
+            lines.append("  none")
     return "\n".join(lines)
 
 
