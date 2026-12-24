@@ -77,3 +77,177 @@ class SubjectTests(unittest.TestCase):
     def test_unknown_subject(self):
         report = app.analyze(self.rows, "2026-12-23", subjects=["History"])
         self.assertEqual(report, dict(day="2026-12-23", minutes=0, plan=[], deferred=[]))
+
+
+class CountTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = directory.name + "/questions.csv"
+        with open(self.path, "w", encoding="utf-8", newline="") as stream:
+            stream.write(
+                "id,subject,prompt,reviewed,streak,minutes\n"
+                "M1,Math,Find the slope,2026-12-17,1,12\n"
+                "C1,Chemistry,Name an element,2026-12-21,0,10\n"
+                "B1,Biology,Label a cell,2026-12-16,2,5\n"
+                "P1,Physics,Find acceleration,2026-12-21,1,8\n"
+            )
+        self.rows = app.load(self.path)
+        self.command = [
+            sys.executable, "retrydeck.py", self.path, "--today", "2026-12-23"
+        ]
+
+    def test_count_one(self):
+        report = app.analyze(self.rows, "2026-12-23", 20, count=1)
+        self.assertEqual([item["id"] for item in report["plan"]], ["M1"])
+        self.assertEqual(report["minutes"], 12)
+        self.assertEqual(report["deferred"], ["C1", "B1"])
+
+    def test_oversized_question_does_not_use_count_cli(self):
+        raw = subprocess.check_output(
+            self.command + ["--budget", "10", "--count", "1", "--json"]
+        )
+        report = json.loads(raw)
+        self.assertEqual([item["id"] for item in report["plan"]], ["C1"])
+        self.assertEqual(report["minutes"], 10)
+        self.assertEqual(report["deferred"], ["M1", "B1"])
+
+    def test_large_count_preserves_plan(self):
+        self.assertEqual(
+            app.analyze(self.rows, "2026-12-23", 20, count=10),
+            app.analyze(self.rows, "2026-12-23", 20),
+        )
+
+    def test_count_with_subject_filter(self):
+        report = app.analyze(
+            self.rows, "2026-12-23", 20,
+            subjects=["Chemistry", "Biology"], count=1,
+        )
+        self.assertEqual([item["id"] for item in report["plan"]], ["C1"])
+        self.assertEqual(report["deferred"], ["B1"])
+
+    def test_invalid_count(self):
+        for count in (0, -1):
+            with self.subTest(count=count):
+                with self.assertRaisesRegex(ValueError, "count must be positive"):
+                    app.analyze(self.rows, "2026-12-23", count=count)
+                result = subprocess.run(
+                    self.command + ["--count", str(count)], capture_output=True, text=True
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("count must be positive", result.stderr)
+
+
+class MarkdownTests(unittest.TestCase):
+    def test_example_cli(self):
+        output = subprocess.check_output([
+            sys.executable, "retrydeck.py", "example.csv", "--today", "2026-12-23",
+            "--budget", "20", "--markdown",
+        ], text=True)
+        self.assertEqual(output.count("- [ ] "), 2)
+        for key in ("M1", "B1"):
+            self.assertEqual(output.count(key), 1)
+        for key in ("C1", "P1"):
+            self.assertNotIn(key, output)
+
+    def test_grouping_and_escaping(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = folder + "/questions.csv"
+            with open(path, "w", encoding="utf-8", newline="") as stream:
+                stream.write(
+                    "id,subject,prompt,reviewed,streak,minutes\n"
+                    'A_1,Z*,"[link](url)\n- [ ] <tag>",2026-12-18,0,2\n'
+                    "B,Art,Sketch,2026-12-19,0,3\n"
+                    "C,Z*,Review,2026-12-20,0,4\n"
+                )
+            report = app.analyze(app.load(path), "2026-12-23")
+        lines = app.render_markdown(report).splitlines()
+        self.assertEqual([line for line in lines if line.startswith("## ")],
+                         [r"## Z\*", "## Art"])
+        self.assertEqual([line for line in lines if line.startswith("- ")], [
+            r"- [ ] A\_1 (2 min) — \[link\]\(url\) - \[ \] \<tag\>",
+            "- [ ] C (4 min) — Review",
+            "- [ ] B (3 min) — Sketch",
+        ])
+
+    def test_empty_plan(self):
+        report = app.analyze(app.load("example.csv"), "2026-12-23", budget=1)
+        output = app.render_markdown(report)
+        self.assertIn("No questions scheduled.", output)
+        self.assertNotIn("- [ ]", output)
+        self.assertNotIn("## ", output)
+        for key in report["deferred"]:
+            self.assertNotIn(key, output)
+
+    def test_conflicting_modes_cli(self):
+        result = subprocess.run([
+            sys.executable, "retrydeck.py", "example.csv", "--markdown", "--json",
+        ], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("not allowed with argument", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+
+class ExplainTests(unittest.TestCase):
+    def setUp(self):
+        self.command = [
+            sys.executable, "retrydeck.py", "example.csv",
+            "--today", "2026-12-23", "--budget", "20",
+        ]
+
+    def test_explain_example_cli(self):
+        output = subprocess.check_output(self.command + ["--explain"], text=True)
+        self.assertIn("Most overdue first. Ties go to the lower streak, then ascending ID.", output)
+        self.assertIn("M1 (12 min) Analysis — Prove a convergent sequence is bounded\n"
+                      "    3 days overdue, streak 1", output)
+        self.assertTrue(output.endswith("Due but deferred: C1\n"))
+
+    def test_due_today_with_zero_streak(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = folder + "/questions.csv"
+            with open(path, "w", encoding="utf-8", newline="") as stream:
+                stream.write(
+                    "id,subject,prompt,reviewed,streak,minutes\n"
+                    "A,Math,Add,2026-12-22,0,2\n"
+                    "B,Math,Subtract,2026-12-21,0,3\n"
+                )
+            report = app.analyze(app.load(path), "2026-12-23")
+        self.assertEqual(app.render(report),
+                         "2026-12-23 • 5 minutes planned\n"
+                         "[ ] B (3 min) Math — Subtract\n"
+                         "[ ] A (2 min) Math — Add")
+        output = app.render(report, explain=True)
+        self.assertIn("1 day overdue, streak 0", output)
+        self.assertIn("Due today (0 days overdue), streak 0", output)
+
+    def test_explain_preserves_exports(self):
+        for mode in ("--json", "--markdown"):
+            with self.subTest(mode=mode):
+                expected = subprocess.check_output(self.command + [mode])
+                self.assertEqual(subprocess.check_output(self.command + [mode, "--explain"]),
+                                 expected)
+
+
+class RemainingTests(unittest.TestCase):
+    def test_example_remaining_cli(self):
+        output = subprocess.check_output([
+            sys.executable, "retrydeck.py", "example.csv", "--today", "2026-12-23",
+            "--budget", "20",
+        ], text=True)
+        self.assertEqual(output.splitlines()[-2:], ["3 minutes remaining", "Due but deferred: C1"])
+
+    def test_remaining_boundaries_cli(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = folder + "/questions.csv"
+            with open(path, "w", encoding="utf-8", newline="") as stream:
+                stream.write("id,subject,prompt,reviewed,streak,minutes\n"
+                             "A,Math,Add,2026-12-22,0,5\n")
+            for budget, planned, remaining in [(5, 5, "0 minutes"), (4, 0, "4 minutes"),
+                                                (6, 5, "1 minute")]:
+                with self.subTest(budget=budget):
+                    output = subprocess.check_output([
+                        sys.executable, "retrydeck.py", path, "--today", "2026-12-23",
+                        "--budget", str(budget),
+                    ], text=True)
+                    self.assertIn(f"{planned} minutes planned", output)
+                    self.assertIn(f"{remaining} remaining", output.splitlines())
