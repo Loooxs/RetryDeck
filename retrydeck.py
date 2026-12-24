@@ -45,7 +45,7 @@ def analyze(rows, today=None, budget=25, subjects=None, count=None, **details):
 
 def _analyze_with_details(rows, today, budget, subjects, count, duplicates=False,
                           week=False, intervals=INTERVALS, due_minutes=False,
-                          tags=None, mappings=None):
+                          tags=None, mappings=None, break_after=None, break_minutes=None):
     day = date.fromisoformat(today) if today else date.today()
     if budget < 1:
         raise ValueError("budget must be positive")
@@ -53,6 +53,12 @@ def _analyze_with_details(rows, today, budget, subjects, count, duplicates=False
         raise ValueError("count must be positive")
     if not intervals or intervals[0] < 1 or any(a >= b for a, b in zip(intervals, intervals[1:])):
         raise ValueError("intervals must be positive and increasing, e.g. 2,5")
+    if break_after is None and break_minutes is not None:
+        raise ValueError("--break-minutes needs --break-after")
+    if break_minutes is None:
+        break_minutes = 5
+    if break_minutes < 1 or (break_after is not None and break_after < 1):
+        raise ValueError("break times must be positive")
     selected = set(subjects or ())
     wanted = set(tags or ())
     if wanted and mappings is None:
@@ -92,11 +98,16 @@ def _analyze_with_details(rows, today, budget, subjects, count, duplicates=False
         raise ValueError(f"unknown ID in tags file: {', '.join(sorted(unknown))}")
     backlog = sum(item["minutes"] for item in due)
     plan, deferred = [], []
-    remaining = budget
+    remaining, worked = budget, 0
     for item in sorted(due, key=lambda x: (-x["days_overdue"], x["streak"], x["id"])):
-        if item["minutes"] <= remaining and (count is None or len(plan) < count):
+        pause = break_minutes if break_after is not None and worked >= break_after else 0
+        if pause + item["minutes"] <= remaining and (count is None or len(plan) < count):
+            if pause:
+                item["break_before"] = pause
+                worked = 0
             plan.append(item)
-            remaining -= item["minutes"]
+            remaining -= pause + item["minutes"]
+            worked += item["minutes"]
         else:
             deferred.append(item["id"])
     report = dict(day=str(day), minutes=budget - remaining, plan=plan, deferred=deferred)
@@ -155,6 +166,10 @@ def options(parser):
     parser.add_argument("--results", metavar="FILE",
                         help="CSV with id,result columns, each result correct or missed")
     parser.add_argument("--output", metavar="FILE", help="new CSV for the updated questions")
+    parser.add_argument("--break-after", type=int, metavar="N",
+                        help="take a break after at least N minutes of work")
+    parser.add_argument("--break-minutes", type=int, metavar="M",
+                        help="length of each break, defaults to 5")
     parser.add_argument("--intervals", type=parse_intervals, default=INTERVALS, metavar="DAYS",
                         help="increasing days between reviews by streak (default: 1,3,7,14,30)")
     parser.add_argument("--week", action="store_true",
@@ -170,6 +185,8 @@ def render(report, explain=False, *, budget=None, backlog=None, tomorrow=None):
     if explain:
         lines.append("Most overdue first. Ties go to the lower streak, then ascending ID.")
     for item in report["plan"]:
+        if "break_before" in item:
+            lines.append(f"    Break ({item['break_before']} min)")
         lines.append(f"[ ] {item['id']} ({item['minutes']} min) {item['subject']} — {item['prompt']}")
         if explain:
             days = item["days_overdue"]

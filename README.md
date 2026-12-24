@@ -165,6 +165,21 @@ prints the plan for the updated questions, so only C1 is still due.
 The original file is never changed. `--output` must be a new file. Unknown IDs,
 repeated IDs and any other result are errors, and nothing is written.
 
+## Take breaks
+
+Use `--break-after N` to add a break once you have worked at least N minutes.
+Breaks last 5 minutes unless you set `--break-minutes`.
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 40 --break-after 10 --break-minutes 5
+```
+
+This plans M1, C1 and B1 with a break between each, for 37 minutes. Breaks count toward the budget
+and the total. A break is only added when another question fits after it, so the
+plan never ends with one. Questions are not split, so work can run past N before
+the break. In JSON, the question after a break has a `break_before` field with
+the break length.
+
 ## Bring your own data
 
 Copy the header exactly and replace the example rows. Use UTF-8 CSV.
