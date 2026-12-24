@@ -26,6 +26,19 @@ python retrydeck.py example.csv --today 2026-12-23 --budget 20 --subject Chemist
 Chemistry alone schedules C1 for 10 minutes. Adding Biology schedules B1 too,
 for 15 minutes total. If no subject matches, the plan and deferred list are empty.
 
+Use `--count` to cap the number of scheduled questions alongside the time
+budget. The cap must be a positive integer; omit it for no question limit.
+Questions that do not fit the budget do not consume the cap, and all other
+due questions in the selected subjects remain deferred.
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 20 --count 1
+python retrydeck.py example.csv --today 2026-12-23 --budget 10 --count 1
+```
+
+The first command schedules M1 only; the second skips M1 (12 minutes) and
+schedules C1 (10 minutes) instead.
+
 ## Bring your own data
 
 Copy the header exactly and replace the example rows. Use UTF-8 CSV.
