@@ -297,3 +297,64 @@ class BacklogTests(unittest.TestCase):
                 command = [sys.executable, "retrydeck.py", "example.csv", "--today", "2026-12-23", mode]
                 self.assertEqual(subprocess.check_output(command + ["--backlog"]),
                                  subprocess.check_output(command))
+
+
+class TomorrowTests(unittest.TestCase):
+    def test_example_preview_cli(self):
+        command = [sys.executable, "retrydeck.py", "example.csv",
+                   "--today", "2026-12-23", "--budget", "20", "--backlog"]
+        plain = subprocess.check_output(command, text=True)
+        preview = subprocess.check_output(command + ["--tomorrow"], text=True)
+        self.assertNotIn("P1", plain)
+        self.assertIn("17 minutes planned", plain)
+        self.assertIn("Backlog: 27 minutes due", plain)
+        self.assertTrue(preview.startswith(plain + "\nDue tomorrow:\n"))
+        self.assertEqual(preview.count("P1"), 1)
+        self.assertIn("P1 (8 min) Physics", preview)
+
+    def test_preview_is_only_one_day_ahead(self):
+        for day, expected in (("2026-12-22", "No questions due tomorrow."),
+                              ("2026-12-23", "P1 (8 min) Physics"),
+                              ("2026-12-24", "No questions due tomorrow.")):
+            with self.subTest(day=day):
+                output = subprocess.check_output([
+                    sys.executable, "retrydeck.py", "example.csv", "--today", day,
+                    "--subject", "Physics", "--tomorrow",
+                ], text=True)
+                section = output.split("Due tomorrow:\n", 1)[1]
+                self.assertIn(expected, section)
+                if day == "2026-12-24":
+                    self.assertIn("[ ] P1", output.split("Due tomorrow:")[0])
+                else:
+                    self.assertIn("0 minutes planned", output)
+
+    def test_year_rollover_and_filters(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = folder + "/questions.csv"
+            with open(path, "w", encoding="utf-8", newline="") as stream:
+                stream.write(
+                    "id,subject,prompt,reviewed,streak,minutes\n"
+                    "A,Math,Add,2026-12-31,0,5\n"
+                    "B,Math,Divide,2026-12-29,1,6\n"
+                    "C,Math,Subtract,2026-12-30,1,7\n"
+                    "D,Art,Sketch,2026-12-31,0,8\n"
+                    "E,Math,Multiply,2026-12-30,0,2\n"
+                )
+            output = subprocess.check_output([
+                sys.executable, "retrydeck.py", path, "--today", "2026-12-31",
+                "--budget", "1", "--count", "1", "--subject", "Math", "--tomorrow",
+            ], text=True)
+        self.assertIn("0 minutes planned", output)
+        self.assertIn("Due but deferred: E", output)
+        self.assertEqual(output.split("Due tomorrow:\n")[1].splitlines(), [
+            "A (5 min) Math — Add",
+            "B (6 min) Math — Divide",
+        ])
+
+    def test_preview_preserves_exports(self):
+        for mode in ("--json", "--markdown"):
+            with self.subTest(mode=mode):
+                command = [sys.executable, "retrydeck.py", "example.csv",
+                           "--today", "2026-12-23", mode]
+                self.assertEqual(subprocess.check_output(command + ["--tomorrow"]),
+                                 subprocess.check_output(command))

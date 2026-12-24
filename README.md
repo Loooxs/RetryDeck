@@ -42,6 +42,17 @@ python retrydeck.py example.csv --today 2026-12-23 --budget 10 --count 1
 The first command schedules M1 only; the second skips M1 (12 minutes) and
 schedules C1 (10 minutes) instead.
 
+## Preview tomorrow's reviews
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 20 --tomorrow
+```
+
+P1 appears in a separate section because it is due on December 24.
+The preview includes only questions due exactly one day after `--today`.
+It respects subject filters, sorts by lower streak then ascending ID, and
+does not use today's budget or question limit. JSON and Markdown are unchanged.
+
 ## Check the backlog
 
 ```sh

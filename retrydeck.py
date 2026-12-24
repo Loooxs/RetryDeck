@@ -5,11 +5,11 @@ FIELDS = "id subject prompt reviewed streak minutes"
 
 
 def analyze(rows, today=None, budget=25, subjects=None, count=None):
-    report, _ = _analyze_with_backlog(rows, today, budget, subjects, count)
+    report, _, _ = _analyze_with_details(rows, today, budget, subjects, count)
     return report
 
 
-def _analyze_with_backlog(rows, today, budget, subjects, count):
+def _analyze_with_details(rows, today, budget, subjects, count):
     day = date.fromisoformat(today) if today else date.today()
     if budget < 1:
         raise ValueError("budget must be positive")
@@ -17,6 +17,7 @@ def _analyze_with_backlog(rows, today, budget, subjects, count):
         raise ValueError("count must be positive")
     selected = set(subjects or ())
     due, seen = [], set()
+    tomorrow = []
     for row in rows:
         key = row["id"]
         streak, cost = int(row["streak"]), int(row["minutes"])
@@ -31,6 +32,9 @@ def _analyze_with_backlog(rows, today, budget, subjects, count):
         if overdue >= 0:
             due.append(dict(id=key, subject=row["subject"], prompt=row["prompt"],
                             minutes=cost, days_overdue=overdue, streak=streak))
+        elif overdue == -1:
+            tomorrow.append(dict(id=key, subject=row["subject"], prompt=row["prompt"],
+                                 minutes=cost, streak=streak))
     due_minutes = sum(item["minutes"] for item in due)
     plan, deferred = [], []
     remaining = budget
@@ -41,7 +45,7 @@ def _analyze_with_backlog(rows, today, budget, subjects, count):
         else:
             deferred.append(item["id"])
     report = dict(day=str(day), minutes=budget - remaining, plan=plan, deferred=deferred)
-    return report, due_minutes
+    return report, due_minutes, sorted(tomorrow, key=lambda x: (x["streak"], x["id"]))
 
 
 def options(parser):
@@ -52,7 +56,7 @@ def options(parser):
                         help="include this subject in the plan (repeat for more subjects)")
 
 
-def render(report, explain=False, *, budget=None, backlog=None):
+def render(report, explain=False, *, budget=None, backlog=None, tomorrow=None):
     lines = [f"{report['day']} • {report['minutes']} minutes planned"]
     if explain:
         lines.append("Most overdue first. Ties go to the lower streak, then ascending ID.")
@@ -73,6 +77,12 @@ def render(report, explain=False, *, budget=None, backlog=None):
     if backlog is not None:
         unit = "minute" if backlog == 1 else "minutes"
         lines.append(f"Backlog: {backlog} {unit} due")
+    if tomorrow is not None:
+        lines.extend(["", "Due tomorrow:"])
+        if not tomorrow:
+            lines.append("No questions due tomorrow.")
+        for item in tomorrow:
+            lines.append(f"{item['id']} ({item['minutes']} min) {item['subject']} — {item['prompt']}")
     return "\n".join(lines)
 
 
@@ -122,6 +132,8 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file")
+    parser.add_argument("--tomorrow", action="store_true",
+                        help="preview questions due tomorrow in plain text")
     parser.add_argument("--backlog", action="store_true",
                         help="show total minutes due in plain text, including deferred questions")
     parser.add_argument("--explain", action="store_true",
@@ -132,12 +144,13 @@ def main():
     options(parser)
     args = vars(parser.parse_args())
     path = args.pop("file")
+    show_tomorrow = args.pop("tomorrow")
     show_backlog = args.pop("backlog")
     explain = args.pop("explain")
     as_json = args.pop("json")
     as_markdown = args.pop("markdown")
     try:
-        report, due_minutes = _analyze_with_backlog(load(path), **args)
+        report, due_minutes, tomorrow = _analyze_with_details(load(path), **args)
     except (OSError, ValueError, csv.Error, OverflowError) as error:
         parser.error(str(error))
     if as_json:
@@ -146,7 +159,8 @@ def main():
         print(render_markdown(report))
     else:
         print(render(report, explain=explain, budget=args["budget"],
-                     backlog=due_minutes if show_backlog else None))
+                     backlog=due_minutes if show_backlog else None,
+                     tomorrow=tomorrow if show_tomorrow else None))
 
 
 if __name__ == "__main__":
