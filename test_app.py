@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 import retrydeck as app
 
 
@@ -960,3 +961,88 @@ class ExamTests(unittest.TestCase):
         self.assertIn("Did not fit before the exam: C1, P1", text)
         self.assertEqual(json.loads(subprocess.check_output(command + ["--json"])),
                          app.schedule(self.rows, "2026-12-24", "2026-12-23", 20))
+
+
+class ProgressTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.deck = Path(directory.name) / "deck.csv"
+        self.deck.write_text(Path("example.csv").read_text(encoding="utf-8"), encoding="utf-8")
+        self.progress = Path(directory.name) / "progress.json"
+
+    def run_app(self, *flags, day="2026-12-23"):
+        return subprocess.run(
+            [sys.executable, "retrydeck.py", str(self.deck), "--today", day, "--budget", "20",
+             "--progress", str(self.progress), *flags],
+            capture_output=True, encoding="utf-8",
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+
+    def report(self, *flags, **options):
+        result = self.run_app("--json", *flags, **options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        return [item["id"] for item in report["plan"]], report["done"], report["warnings"]
+
+    def edit_deck(self, old, new):
+        text = self.deck.read_text(encoding="utf-8")
+        self.assertIn(old, text)
+        self.deck.write_text(text.replace(old, new), encoding="utf-8")
+
+    def test_resume_skips_completed_cards(self):
+        self.assertEqual(self.report(), (["M1", "B1"], [], []))
+        self.assertEqual(self.report("--done", "M1"), (["B1"], ["M1"], []))
+        self.assertEqual(self.report(), (["B1"], ["M1"], []))
+        self.assertEqual(self.report("--done", "B1", "--done", "M1"), ([], ["M1", "B1"], []))
+
+    def test_saved_plan_is_kept_on_a_later_day(self):
+        self.report("--done", "M1")
+        self.assertEqual(self.report(day="2026-12-24"), (["B1"], ["M1"], []))
+
+    def test_changed_prompt_warns(self):
+        self.report("--done", "M1")
+        self.edit_deck("Explain why replication needs a primer", "Explain what a primer does")
+        self.assertEqual(self.report()[2], ["the prompt for B1 changed"])
+        text = self.run_app().stdout
+        self.assertIn("Warning: the prompt for B1 changed", text)
+        self.assertIn("Explain what a primer does", text)
+        self.assertIn("5 minutes left", text)
+        self.assertIn("Done: M1", text)
+
+    def test_changed_prompt_on_a_completed_card_warns(self):
+        self.report("--done", "M1")
+        self.edit_deck("Prove a convergent sequence is bounded", "Prove it")
+        self.assertEqual(self.report(), (["B1"], ["M1"], ["the prompt for M1 changed"]))
+
+    def test_removed_card_warns(self):
+        self.report()
+        self.edit_deck("B1,Biology", "B2,Biology")
+        self.assertEqual(self.report(), (["M1"], [], ["B1 is no longer in the deck"]))
+
+    def test_invalid_deck_is_rejected_on_resume(self):
+        self.report()
+        self.edit_deck("B1,Biology", "M1,Biology")
+        self.assertEqual(self.run_app().returncode, 2)
+
+    def test_unknown_id_leaves_progress_alone(self):
+        self.report("--done", "M1")
+        before = self.progress.read_bytes()
+        result = self.run_app("--done", "C1")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("C1 is not in the saved plan", result.stderr)
+        self.assertEqual(self.progress.read_bytes(), before)
+
+    def test_other_files_are_not_overwritten(self):
+        for text in ("my notes", "[]", "{}", '{"day": "x", "plan": [], "deferred": [], "done": ["A"]}'):
+            with self.subTest(text=text):
+                self.progress.write_text(text, encoding="utf-8")
+                result = self.run_app()
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("not a RetryDeck progress file", result.stderr)
+                self.assertEqual(self.progress.read_text(encoding="utf-8"), text)
+
+    def test_done_needs_progress(self):
+        result = subprocess.run([sys.executable, "retrydeck.py", "example.csv", "--done", "M1"],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--done needs --progress", result.stderr)

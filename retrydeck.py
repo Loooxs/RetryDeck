@@ -188,6 +188,60 @@ def record(rows, results, today=None):
     return updated
 
 
+def read_progress(path):
+    """Return a saved plan, or None if the file does not exist yet."""
+    import json
+
+    try:
+        with open(path, encoding="utf-8") as stream:
+            saved = json.load(stream)
+        ids = {item["id"] for item in saved["plan"] if isinstance(item["prompt"], str)}
+        valid = (len(ids) == len(saved["plan"]) and set(saved["done"]) <= ids
+                 and isinstance(saved["day"], str) and isinstance(saved["deferred"], list))
+    except FileNotFoundError:
+        return None
+    except (ValueError, KeyError, TypeError):
+        valid = False
+    if not valid:
+        raise ValueError(f"{path} is not a RetryDeck progress file")
+    return saved
+
+
+def write_progress(path, saved):
+    """Replace the file in one step so an interruption cannot damage it."""
+    import json
+    import os
+
+    draft = f"{path}.tmp"
+    with open(draft, "w", encoding="utf-8") as stream:
+        json.dump(saved, stream, indent=2)
+    os.replace(draft, path)
+
+
+def resume(rows, saved, done=()):
+    """Mark cards as done and return what is left of a saved plan."""
+    planned = [item["id"] for item in saved["plan"]]
+    for key in done:
+        if key not in planned:
+            raise ValueError(f"{key} is not in the saved plan")
+    finished = [key for key in planned if key in saved["done"] or key in done]
+    deck = {row["id"]: row for row in rows}
+    plan, warnings = [], []
+    for item in saved["plan"]:
+        key = item["id"]
+        row = deck.get(key)
+        if row is None:
+            warnings.append(f"{key} is no longer in the deck")
+            continue
+        if row["prompt"] != item["prompt"]:
+            warnings.append(f"the prompt for {key} changed")
+        if key not in finished:
+            plan.append(dict(item, subject=row["subject"], prompt=row["prompt"],
+                             minutes=int(row["minutes"])))
+    return dict(day=saved["day"], minutes=sum(item["minutes"] for item in plan), plan=plan,
+                deferred=saved["deferred"], done=finished, warnings=warnings)
+
+
 def parse_intervals(value):
     import argparse
 
@@ -212,6 +266,10 @@ def options(parser):
     parser.add_argument("--output", metavar="FILE", help="new CSV for the updated questions")
     parser.add_argument("--exam", metavar="YYYY-MM-DD",
                         help="spread one pass over all cards across the days before this date")
+    parser.add_argument("--progress", metavar="FILE",
+                        help="save the plan here, or resume it if the file exists")
+    parser.add_argument("--done", action="append", default=[], metavar="ID",
+                        help="mark a card in the saved plan as done (repeat for more cards)")
     parser.add_argument("--round-robin", action="store_true",
                         help="take turns between subjects")
     parser.add_argument("--break-after", type=int, metavar="N",
@@ -241,7 +299,9 @@ def render_schedule(report):
 
 
 def render(report, explain=False, *, round_robin=False, budget=None, backlog=None, tomorrow=None):
-    lines = [f"{report['day']} • {report['minutes']} minutes planned"]
+    state = "left" if "done" in report else "planned"
+    lines = [f"{report['day']} • {report['minutes']} minutes {state}"]
+    lines.extend(f"Warning: {warning}" for warning in report.get("warnings", ()))
     if "due_minutes" in report:
         lines.append(f"{report['due_minutes']} minutes due")
     if explain:
@@ -257,6 +317,8 @@ def render(report, explain=False, *, round_robin=False, budget=None, backlog=Non
             if days == 0:
                 due = f"Due today ({due})"
             lines.append(f"    {due}, streak {item['streak']}")
+    if report.get("done"):
+        lines.append("Done: " + ", ".join(report["done"]))
     if budget is not None:
         remaining = budget - report["minutes"]
         unit = "minute" if remaining == 1 else "minutes"
@@ -319,7 +381,7 @@ def match_hints(rows, hint_rows):
 
 
 def review(report, hints):
-    print(f"{report['day']} • {report['minutes']} minutes planned")
+    print(f"{report['day']} • {report['minutes']} minutes {'left' if 'done' in report else 'planned'}")
     for item in report["plan"]:
         if "break_before" in item:
             print(f"    Break ({item['break_before']} min)")
@@ -424,6 +486,11 @@ def main():
                                     for name, value in args.items() if name not in allowed)):
         parser.error("--exam only works with --today, --budget, --subject, --tags, --tag, "
                      "--intervals, --results, --output and --json")
+    progress, done = args.pop("progress"), args.pop("done")
+    if done and progress is None:
+        parser.error("--done needs --progress")
+    if progress is not None and args["break_after"] is not None:
+        parser.error("--progress cannot be combined with --break-after")
     try:
         args["mappings"] = load(tag_file, TAG_FIELDS) if tag_file is not None else None
         rows = load(path)
@@ -434,6 +501,15 @@ def main():
             report, backlog, tomorrow = _analyze_with_details(rows, **args)
         else:
             report = schedule(rows, exam, mappings=args["mappings"], **{name: args[name] for name in allowed})
+        if progress is not None:
+            saved = read_progress(progress)
+            is_new = saved is None
+            if is_new:
+                saved = dict(day=report["day"], plan=report["plan"],
+                             deferred=report["deferred"], done=[])
+            report = {**report, **resume(rows, saved, done)}
+            if is_new or report["done"] != saved["done"]:
+                write_progress(progress, dict(saved, done=report["done"]))
         if output is not None:
             save(output, rows)
     except (OSError, ValueError, csv.Error, OverflowError) as error:
@@ -447,7 +523,7 @@ def main():
     elif exam is not None:
         print(render_schedule(report))
     else:
-        print(render(report, explain=explain, round_robin=args["round_robin"], budget=args["budget"],
+        print(render(report, explain=explain, round_robin=args["round_robin"], budget=args["budget"] if progress is None else None,
                      backlog=backlog if show_backlog else None,
                      tomorrow=tomorrow if show_tomorrow else None))
 
