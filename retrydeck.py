@@ -45,7 +45,7 @@ def options(parser):
                         help="include this subject in the plan (repeat for more subjects)")
 
 
-def render(report, explain=False):
+def render(report, explain=False, *, budget=None):
     lines = [f"{report['day']} • {report['minutes']} minutes planned"]
     if explain:
         lines.append("Most overdue first. Ties go to the lower streak, then ascending ID.")
@@ -57,6 +57,10 @@ def render(report, explain=False):
             if days == 0:
                 due = f"Due today ({due})"
             lines.append(f"    {due}, streak {item['streak']}")
+    if budget is not None:
+        remaining = budget - report["minutes"]
+        unit = "minute" if remaining == 1 else "minutes"
+        lines.append(f"{remaining} {unit} remaining")
     if report["deferred"]:
         lines.append("Due but deferred: " + ", ".join(report["deferred"]))
     return "\n".join(lines)
@@ -128,7 +132,7 @@ def main():
     elif as_markdown:
         print(render_markdown(report))
     else:
-        print(render(report, explain=explain))
+        print(render(report, explain=explain, budget=args["budget"]))
 
 
 if __name__ == "__main__":

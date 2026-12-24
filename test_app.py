@@ -226,3 +226,28 @@ class ExplainTests(unittest.TestCase):
                 expected = subprocess.check_output(self.command + [mode])
                 self.assertEqual(subprocess.check_output(self.command + [mode, "--explain"]),
                                  expected)
+
+
+class RemainingTests(unittest.TestCase):
+    def test_example_remaining_cli(self):
+        output = subprocess.check_output([
+            sys.executable, "retrydeck.py", "example.csv", "--today", "2026-12-23",
+            "--budget", "20",
+        ], text=True)
+        self.assertEqual(output.splitlines()[-2:], ["3 minutes remaining", "Due but deferred: C1"])
+
+    def test_remaining_boundaries_cli(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = folder + "/questions.csv"
+            with open(path, "w", encoding="utf-8", newline="") as stream:
+                stream.write("id,subject,prompt,reviewed,streak,minutes\n"
+                             "A,Math,Add,2026-12-22,0,5\n")
+            for budget, planned, remaining in [(5, 5, "0 minutes"), (4, 0, "4 minutes"),
+                                                (6, 5, "1 minute")]:
+                with self.subTest(budget=budget):
+                    output = subprocess.check_output([
+                        sys.executable, "retrydeck.py", path, "--today", "2026-12-23",
+                        "--budget", str(budget),
+                    ], text=True)
+                    self.assertIn(f"{planned} minutes planned", output)
+                    self.assertIn(f"{remaining} remaining", output.splitlines())

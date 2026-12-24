@@ -12,7 +12,10 @@ python retrydeck.py example.csv --today 2026-12-23 --json
 python retrydeck.py --help
 ```
 
-On December 23 the first command schedules M1 and B1 for 17 minutes. C1 needs ten minutes and is deferred. P1 is due tomorrow.
+On December 23 the first command schedules M1 and B1 for 17 minutes.
+The line beneath the plan shows `3 minutes remaining` from the 20-minute
+budget. C1 needs ten minutes and is deferred. P1 is due tomorrow.
+If nothing fits, the full budget remains. JSON and Markdown are unchanged.
 
 Use `--subject` to give selected subjects the full time budget. Repeat it to
 include more subjects. Names match exactly, including case. Repeating a name
