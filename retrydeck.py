@@ -4,10 +4,17 @@ from datetime import date
 FIELDS = "id subject prompt reviewed streak minutes"
 
 
-def analyze(rows, today=None, budget=25, subjects=None):
+def analyze(rows, today=None, budget=25, subjects=None, break_after=None,
+            break_minutes=None):
     day = date.fromisoformat(today) if today else date.today()
     if budget < 1:
         raise ValueError("budget must be positive")
+    if break_after is None and break_minutes is not None:
+        raise ValueError("--break-minutes needs --break-after")
+    if break_minutes is None:
+        break_minutes = 5
+    if break_minutes < 1 or (break_after is not None and break_after < 1):
+        raise ValueError("break times must be positive")
     selected = set(subjects or ())
     due, seen = [], set()
     for row in rows:
@@ -25,11 +32,16 @@ def analyze(rows, today=None, budget=25, subjects=None):
             due.append(dict(id=key, subject=row["subject"], prompt=row["prompt"],
                             minutes=cost, days_overdue=overdue, streak=streak))
     plan, deferred = [], []
-    remaining = budget
+    remaining, worked = budget, 0
     for item in sorted(due, key=lambda x: (-x["days_overdue"], x["streak"], x["id"])):
-        if item["minutes"] <= remaining:
+        pause = break_minutes if break_after is not None and worked >= break_after else 0
+        if pause + item["minutes"] <= remaining:
+            if pause:
+                item["break_before"] = pause
+                worked = 0
             plan.append(item)
-            remaining -= item["minutes"]
+            remaining -= pause + item["minutes"]
+            worked += item["minutes"]
         else:
             deferred.append(item["id"])
     return dict(day=str(day), minutes=budget - remaining, plan=plan, deferred=deferred)
@@ -40,11 +52,17 @@ def options(parser):
     parser.add_argument("--budget", type=int, default=25, help="minutes")
     parser.add_argument("--subject", dest="subjects", action="append", metavar="SUBJECT",
                         help="include this subject in the plan (repeat for more subjects)")
+    parser.add_argument("--break-after", type=int, metavar="N",
+                        help="take a break after at least N minutes of work")
+    parser.add_argument("--break-minutes", type=int, metavar="M",
+                        help="length of each break, defaults to 5")
 
 
 def render(report):
     lines = [f"{report['day']} • {report['minutes']} minutes planned"]
     for item in report["plan"]:
+        if "break_before" in item:
+            lines.append(f"    Break ({item['break_before']} min)")
         lines.append(f"[ ] {item['id']} ({item['minutes']} min) {item['subject']} — {item['prompt']}")
     if report["deferred"]:
         lines.append("Due but deferred: " + ", ".join(report["deferred"]))
