@@ -77,3 +77,47 @@ class SubjectTests(unittest.TestCase):
     def test_unknown_subject(self):
         report = app.analyze(self.rows, "2026-12-23", subjects=["History"])
         self.assertEqual(report, dict(day="2026-12-23", minutes=0, plan=[], deferred=[]))
+
+
+class WeekTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = directory.name + "/questions.csv"
+        # Due December 20, 29 and 30, then January 4 and 5.
+        with open(self.path, "w", encoding="utf-8", newline="") as stream:
+            stream.write(
+                "id,subject,prompt,reviewed,streak,minutes\n"
+                "LATE,Math,Overdue,2026-12-19,0,50\n"
+                "TODAY,Math,Due today,2026-12-28,0,50\n"
+                "NEXT,Art,Due tomorrow,2026-12-29,0,5\n"
+                "SEVEN,Art,Due on day seven,2026-12-28,2,5\n"
+                "EIGHT,Art,Due on day eight,2026-12-29,2,5\n"
+            )
+
+    def run_app(self, *args):
+        return subprocess.check_output(
+            [sys.executable, "retrydeck.py", self.path, "--today", "2026-12-29", *args],
+            text=True, encoding="utf-8")
+
+    def test_seven_days_across_new_year(self):
+        week = json.loads(self.run_app("--week", "--budget", "1", "--json"))["week"]
+        self.assertEqual([entry["day"] for entry in week], [
+            "2026-12-29", "2026-12-30", "2026-12-31", "2027-01-01",
+            "2027-01-02", "2027-01-03", "2027-01-04"])
+        self.assertEqual([entry["ids"] for entry in week], [
+            ["LATE", "TODAY"], ["NEXT"], [], [], [], [], ["SEVEN"]])
+
+    def test_text_shows_empty_days(self):
+        output = self.run_app("--week")
+        self.assertIn("  2026-12-29  LATE, TODAY\n", output)
+        self.assertIn("  2026-12-31  none\n", output)
+
+    def test_week_follows_subject(self):
+        week = json.loads(self.run_app("--week", "--subject", "Art", "--json"))["week"]
+        self.assertEqual([entry["ids"] for entry in week if entry["ids"]], [["NEXT"], ["SEVEN"]])
+
+    def test_output_is_unchanged_without_week(self):
+        with_week = json.loads(self.run_app("--week", "--json"))
+        del with_week["week"]
+        self.assertEqual(json.loads(self.run_app("--json")), with_week)

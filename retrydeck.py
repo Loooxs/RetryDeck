@@ -1,15 +1,25 @@
 """Plan a timed review of missed questions."""
-from datetime import date
+from datetime import date, timedelta
 
 FIELDS = "id subject prompt reviewed streak minutes"
 
 
-def analyze(rows, today=None, budget=25, subjects=None):
+def forecast(cards, day):
+    """Group (due date, streak, ID) tuples into seven days, overdue cards first."""
+    week = [dict(day=str(day + timedelta(days=n)), ids=[]) for n in range(7)]
+    for due, _, key in sorted(cards):
+        offset = max((due - day).days, 0)
+        if offset < 7:
+            week[offset]["ids"].append(key)
+    return week
+
+
+def analyze(rows, today=None, budget=25, subjects=None, week=False):
     day = date.fromisoformat(today) if today else date.today()
     if budget < 1:
         raise ValueError("budget must be positive")
     selected = set(subjects or ())
-    due, seen = [], set()
+    due, seen, cards = [], set(), []
     for row in rows:
         key = row["id"]
         streak, cost = int(row["streak"]), int(row["minutes"])
@@ -20,6 +30,7 @@ def analyze(rows, today=None, budget=25, subjects=None):
         if selected and row["subject"] not in selected:
             continue
         wait = (1, 3, 7, 14, 30)[min(streak, 4)]
+        cards.append((last + timedelta(days=wait), streak, key))
         overdue = (day - last).days - wait
         if overdue >= 0:
             due.append(dict(id=key, subject=row["subject"], prompt=row["prompt"],
@@ -32,7 +43,10 @@ def analyze(rows, today=None, budget=25, subjects=None):
             remaining -= item["minutes"]
         else:
             deferred.append(item["id"])
-    return dict(day=str(day), minutes=budget - remaining, plan=plan, deferred=deferred)
+    report = dict(day=str(day), minutes=budget - remaining, plan=plan, deferred=deferred)
+    if week:
+        report["week"] = forecast(cards, day)
+    return report
 
 
 def options(parser):
@@ -40,6 +54,8 @@ def options(parser):
     parser.add_argument("--budget", type=int, default=25, help="minutes")
     parser.add_argument("--subject", dest="subjects", action="append", metavar="SUBJECT",
                         help="include this subject in the plan (repeat for more subjects)")
+    parser.add_argument("--week", action="store_true",
+                        help="also list cards by next due date for seven days")
 
 
 def render(report):
@@ -48,6 +64,10 @@ def render(report):
         lines.append(f"[ ] {item['id']} ({item['minutes']} min) {item['subject']} — {item['prompt']}")
     if report["deferred"]:
         lines.append("Due but deferred: " + ", ".join(report["deferred"]))
+    if "week" in report:
+        lines.append("Next seven days:")
+        for entry in report["week"]:
+            lines.append(f"  {entry['day']}  {', '.join(entry['ids']) or 'none'}")
     return "\n".join(lines)
 
 
