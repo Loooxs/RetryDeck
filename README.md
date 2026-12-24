@@ -1,44 +1,107 @@
-# RetryDeck
+# GapScout
 
-Turn missed questions into a timed daily review.
+Find times when everyone in a study group is free.
 
 ## Try it locally
 
 Use Python 3.10 or newer from this folder. No dependencies, accounts or network access are required. Use python3 or py if your system needs it.
 
 ```sh
-python retrydeck.py example.csv --today 2026-12-23 --budget 20
-python retrydeck.py example.csv --today 2026-12-23 --json
-python retrydeck.py --help
+python gapscout.py example.csv --minimum 60
+python gapscout.py example.csv --days Wed,Mon
+python gapscout.py example.csv --roster
+python gapscout.py example.csv --json
+python gapscout.py --help
 ```
 
-On December 23 the first command schedules M1 and B1 for 17 minutes. C1 needs ten minutes and is deferred. P1 is due tomorrow.
-
-Use `--subject` to give selected subjects the full time budget. Repeat it to
-include more subjects. Names match exactly, including case. Repeating a name
-has no effect. Unselected questions never appear in the deferred list.
+Use `-` in place of the filename to read UTF-8 CSV from standard input.
+All normal options and CSV validation still apply:
 
 ```sh
-python retrydeck.py example.csv --today 2026-12-23 --budget 20 --subject Chemistry
-python retrydeck.py example.csv --today 2026-12-23 --budget 20 --subject Chemistry --subject Biology
+cat example.csv | python gapscout.py - --json
 ```
 
-Chemistry alone schedules C1 for 10 minutes. Adding Biology schedules B1 too,
-for 15 minutes total. If no subject matches, the plan and deferred list are empty.
+This yields the same JSON as reading the file directly. On Windows
+PowerShell, use `Get-Content example.csv | python gapscout.py - --json`.
+If your standard-input encoding is not UTF-8, run Python with `-X utf8`
+(e.g. `python -X utf8 gapscout.py - --json`). Malformed CSV exits with code 2.
+
+Monday has one qualifying window from 11:00 to 12:30. Alex and Sam overlap in the morning, so their blocks merge.
+
+If no windows meet the requested minimum, the text output displays the
+largest available gap within the chosen hours and days. When this gap is
+positive, it suggests a lower minimum; when fully blocked, it reports zero.
+JSON still returns an empty list.
+
+```sh
+python gapscout.py example.csv --days Mon --minimum 91
+```
+
+This reports a largest available gap of 90 minutes and suggests
+`--minimum 90`.
+
+Use `--days` with a comma-separated list of day names (Mon through Sun).
+By default, text and JSON results follow calendar order, with repeated days counted once.
+Unknown names and empty entries are errors. In the example above, Wednesday
+is fully booked, so `--days Wed,Mon` shows only Monday's window.
+
+Use `--longest N` to show up to N qualifying windows, longest first.
+N must be a positive integer. Ties retain calendar and start-time order,
+and ranking applies after any `--days` filter. Both text and JSON support
+this option.
+
+```sh
+python gapscout.py example.csv --minimum 60 --longest 2
+```
+
+This shows Thursday and Friday's 540-minute windows.
+
+Use `--summary` to show total qualifying free minutes per day, including
+zero-minute days. Only windows meeting `--minimum` count. With `--days`,
+the summary lists only selected days, still in calendar order. Add `--json`
+to return an object mapping day names to integer minutes.
+
+```sh
+python gapscout.py example.csv --summary
+python gapscout.py example.csv --minimum 91 --summary --json
+```
+
+With default settings, Monday has 90 qualifying minutes and Wednesday
+has zero. With a minimum of 91 minutes, Monday also has zero.
+The summary cannot be combined with `--roster` or `--longest`; it totals
+all qualifying windows rather than a ranked shortlist.
+
+Use `--am-pm` to display window endpoints with a 12-hour clock:
+
+```sh
+python gapscout.py example.csv --minimum 60 --am-pm
+```
+
+Midnight is 12 AM, noon is 12 PM, and an end time of 24:00 is shown as
+12 AM (next day). Nonzero minutes are retained (for example, 9:05 AM).
+Input times, durations, JSON output and roster output stay unchanged.
+
+Use `--roster` instead of the normal window display to list each person
+alphabetically with their number of distinct busy days. Repeated meetings
+on the same day count once. The roster covers the entire validated schedule,
+including meetings outside the selected hours or `--days` filter.
+The example lists Alex and Sam with two busy days each.
+`--roster` is a text-only output mode and cannot be combined with `--json` or `--longest`.
 
 ## Bring your own data
 
 Copy the header exactly and replace the example rows. Use UTF-8 CSV.
 
 ```csv
-id,subject,prompt,reviewed,streak,minutes
-M1,Analysis,Prove a convergent sequence is bounded,2026-12-17,1,12
-C1,Chemistry,Draw both chair conformations of methylcyclohexane,2026-12-21,0,10
-B1,Biology,Explain why replication needs a primer,2026-12-16,2,5
-P1,Physics,Derive the constant acceleration equations,2026-12-21,1,8
+person,day,start,end
+Alex,Mon,08:30,10:30
+Sam,Mon,10:00,11:00
+Alex,Mon,12:30,17:30
+Sam,Tue,10:00,14:00
+Alex,Wed,09:00,18:00
 ```
 
-Give each question a unique ID. Record its last attempt as YYYY-MM-DD, consecutive correct attempts as streak and estimated whole minutes. After practice, edit a personal copy to update the date and increment the streak on a correct answer or reset it to zero on a miss. Review intervals are 1, 3, 7, 14 and then 30 days for streaks 0 through 4 and higher. These are adjustable in the source and are only a planning heuristic. The tool sorts by days overdue, then lower streak, then ID. It skips tasks that do not fit. Without flags it uses the local date and 25 minutes.
+Each row blocks a weekly interval for one person in a shared local time zone. Use Mon through Sun and 24-hour HH:MM times. The end is exclusive. Split overnight meetings at 24:00. Missing days count as free, so check that everyone supplied their full schedule. Default hours are 09:00 to 18:00 all week. Use --start and --end to narrow them.
 
 ## Contribute
 
