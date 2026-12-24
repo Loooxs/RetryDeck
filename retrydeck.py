@@ -3,6 +3,7 @@ from datetime import date, timedelta
 
 FIELDS = "id subject prompt reviewed streak minutes"
 TAG_FIELDS = "id tag"
+RESULT_FIELDS = "id result"
 INTERVALS = (1, 3, 7, 14, 30)
 
 
@@ -110,6 +111,28 @@ def _analyze_with_details(rows, today, budget, subjects, count, duplicates=False
     return report, backlog, sorted(tomorrow, key=lambda x: (x["streak"], x["id"]))
 
 
+def record(rows, results, today=None):
+    day = analyze(rows, today)["day"]  # also checks the original rows
+    known, outcomes = {row["id"] for row in rows}, {}
+    for row in results:
+        key, result = row["id"], row["result"]
+        if key not in known:
+            raise ValueError(f"unknown ID in results: {key}")
+        if key in outcomes:
+            raise ValueError(f"duplicate ID in results: {key}")
+        if result not in ("correct", "missed"):
+            raise ValueError(f"result for {key} must be correct or missed")
+        outcomes[key] = result
+    updated = []
+    for row in rows:
+        row = dict(row)
+        if row["id"] in outcomes:
+            correct = outcomes[row["id"]] == "correct"
+            row.update(reviewed=day, streak=str(int(row["streak"]) + 1 if correct else 0))
+        updated.append(row)
+    return updated
+
+
 def parse_intervals(value):
     import argparse
 
@@ -129,6 +152,9 @@ def options(parser):
                         help="CSV with id,tag columns, one tag per row")
     parser.add_argument("--tag", dest="tags", action="append", metavar="TAG",
                         help="include questions with this tag, needs --tags (repeat for more tags)")
+    parser.add_argument("--results", metavar="FILE",
+                        help="CSV with id,result columns, each result correct or missed")
+    parser.add_argument("--output", metavar="FILE", help="new CSV for the updated questions")
     parser.add_argument("--intervals", type=parse_intervals, default=INTERVALS, metavar="DAYS",
                         help="increasing days between reviews by streak (default: 1,3,7,14,30)")
     parser.add_argument("--week", action="store_true",
@@ -221,6 +247,24 @@ def load(path, fields=FIELDS):
         return rows
 
 
+def save(path, rows):
+    import csv
+    import os
+
+    with open(path, "x", encoding="utf-8", newline="") as stream:
+        try:
+            writer = csv.DictWriter(stream, FIELDS.split())
+            writer.writeheader()
+            writer.writerows(rows)
+            stream.flush()
+            if load(path) != rows:
+                raise ValueError(f"could not verify {path}")
+        except BaseException:
+            stream.close()
+            os.remove(path)
+            raise
+
+
 def main():
     import argparse
     import csv
@@ -247,10 +291,17 @@ def main():
     as_json = args.pop("json")
     as_markdown = args.pop("markdown")
     tag_file = args.pop("tag_file")
+    results, output = args.pop("results"), args.pop("output")
+    if (results is None) != (output is None):
+        parser.error("use --results and --output together")
     try:
         args["mappings"] = load(tag_file, TAG_FIELDS) if tag_file is not None else None
         rows = load(path)
+        if results is not None:
+            rows = record(rows, load(results, RESULT_FIELDS), args["today"])
         report, backlog, tomorrow = _analyze_with_details(rows, **args)
+        if output is not None:
+            save(output, rows)
     except (OSError, ValueError, csv.Error, OverflowError) as error:
         parser.error(str(error))
     if as_json:
