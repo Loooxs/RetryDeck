@@ -116,6 +116,21 @@ P1,Physics,Derive the constant acceleration equations,2026-12-21,1,8
 
 Give each question a unique ID. Record its last attempt as YYYY-MM-DD, consecutive correct attempts as streak and estimated whole minutes. After practice, edit a personal copy to update the date and increment the streak on a correct answer or reset it to zero on a miss. Review intervals are 1, 3, 7, 14 and then 30 days for streaks 0 through 4 and higher. These are adjustable in the source and are only a planning heuristic. The tool sorts by days overdue, then lower streak, then ID. It skips tasks that do not fit. Without flags it uses the local date and 25 minutes.
 
+### Find a bad row
+
+Errors in the data name the record, and the column when one value is at fault.
+Records count from 1 after the header, so a prompt that spans several lines is
+still one record. Error messages leave out prompts. This command fails on purpose,
+because C1 was reviewed after the chosen date:
+
+```sh
+python retrydeck.py example.csv --today 2026-12-17
+```
+
+```text
+retrydeck.py: error: record 2, column reviewed: date is after 2026-12-17
+```
+
 ## Contribute
 
 Browse [20 improvement ideas](ISSUES.md) and the [contribution guide](CONTRIBUTING.md). Run `python -m unittest -v` before submitting changes.
