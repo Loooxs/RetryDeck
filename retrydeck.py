@@ -39,6 +39,28 @@ def find_duplicates(rows):
             for (subject, _), ids in groups.items() if len(ids) > 1]
 
 
+def fit_most(cards, budget, count=None):
+    """Pick the most cards that fit, then the most overdue days."""
+    budget = min(budget, sum(card["minutes"] for card in cards))
+    most = len(cards) if count is None else min(count, len(cards))
+    # best[n] maps minutes used by n cards to (overdue days, chosen cards).
+    best = [{0: (0, ())}] + [{} for _ in range(most)]
+    for card in cards:
+        for n in range(most, 0, -1):
+            for used, (days, chosen) in best[n - 1].items():
+                total = used + card["minutes"]
+                score = days + card["days_overdue"]
+                if total <= budget and score > best[n].get(total, (-1,))[0]:
+                    best[n][total] = (score, (card["id"], chosen))
+    options = next(level for level in reversed(best) if level)
+    used = min(options, key=lambda minutes: (-options[minutes][0], minutes))
+    ids, chosen = set(), options[used][1]
+    while chosen:
+        ids.add(chosen[0])
+        chosen = chosen[1]
+    return ids
+
+
 def pick(due, budget, count=None, round_robin=False, break_after=None, break_minutes=5):
     """Choose cards that fit, taking one per subject per round if asked."""
     limit = len(due) if count is None else count
@@ -110,7 +132,7 @@ def analyze(rows, today=None, budget=25, subjects=None, count=None, **details):
 def _analyze_with_details(rows, today, budget, subjects, count, duplicates=False,
                           week=False, intervals=INTERVALS, due_minutes=False,
                           tags=None, mappings=None, break_after=None, break_minutes=None,
-                          round_robin=False):
+                          round_robin=False, maximize=False):
     day = date.fromisoformat(today) if today else date.today()
     if budget < 1:
         raise ValueError("budget must be positive")
@@ -127,7 +149,10 @@ def _analyze_with_details(rows, today, budget, subjects, count, duplicates=False
     tomorrow = [{name: value for name, value in card.items() if name != "days_overdue"}
                 for card in cards if card["days_overdue"] == -1]
     backlog = sum(item["minutes"] for item in due)
-    plan = pick(due, budget, count, round_robin, break_after, break_minutes)
+    if maximize and break_after is not None:
+        raise ValueError("--maximize cannot be combined with --break-after")
+    chosen = fit_most(due, budget, count) if maximize else {item["id"] for item in due}
+    plan = pick([item for item in due if item["id"] in chosen], budget, count, round_robin, break_after, break_minutes)
     planned = {item["id"] for item in plan}
     deferred = [item["id"] for item in due if item["id"] not in planned]
     used = sum(item["minutes"] + item.get("break_before", 0) for item in plan)
@@ -270,6 +295,8 @@ def options(parser):
                         help="save the plan here, or resume it if the file exists")
     parser.add_argument("--done", action="append", default=[], metavar="ID",
                         help="mark a card in the saved plan as done (repeat for more cards)")
+    parser.add_argument("--maximize", action="store_true",
+                        help="fit as many questions as possible, then the most overdue days")
     parser.add_argument("--round-robin", action="store_true",
                         help="take turns between subjects")
     parser.add_argument("--break-after", type=int, metavar="N",

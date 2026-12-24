@@ -251,6 +251,21 @@ start a new plan. The deck is checked each time. You get a warning if a prompt
 in the plan changed or a card was removed. The file stays on your computer and
 contains your prompts. It cannot be combined with `--break-after`.
 
+## Fit more questions
+
+Use `--maximize` to review as many questions as the budget allows:
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 15
+python retrydeck.py example.csv --today 2026-12-23 --budget 15 --maximize
+```
+
+The first command schedules only M1 (12 minutes). The second schedules C1 and
+B1 instead (15 minutes). If several plans have the same number of questions,
+the one with the most total overdue days wins. Long questions can keep getting
+skipped in this mode. It works with `--subject` and `--count`,
+but not with `--break-after`.
+
 ## Bring your own data
 
 Copy the header exactly and replace the example rows. Use UTF-8 CSV.
