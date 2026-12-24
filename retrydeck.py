@@ -2,6 +2,7 @@
 from datetime import date, timedelta
 
 FIELDS = "id subject prompt reviewed streak minutes"
+INTERVALS = (1, 3, 7, 14, 30)
 
 
 def invalid(record, column, problem):
@@ -41,12 +42,14 @@ def analyze(rows, today=None, budget=25, subjects=None, count=None, **details):
 
 
 def _analyze_with_details(rows, today, budget, subjects, count, duplicates=False,
-                          week=False):
+                          week=False, intervals=INTERVALS):
     day = date.fromisoformat(today) if today else date.today()
     if budget < 1:
         raise ValueError("budget must be positive")
     if count is not None and count < 1:
         raise ValueError("count must be positive")
+    if not intervals or intervals[0] < 1 or any(a >= b for a, b in zip(intervals, intervals[1:])):
+        raise ValueError("intervals must be positive and increasing, e.g. 2,5")
     selected = set(subjects or ())
     due, seen, cards = [], set(), []
     tomorrow = []
@@ -66,7 +69,7 @@ def _analyze_with_details(rows, today, budget, subjects, count, duplicates=False
         seen.add(key)
         if selected and row["subject"] not in selected:
             continue
-        wait = (1, 3, 7, 14, 30)[min(streak, 4)]
+        wait = intervals[min(streak, len(intervals) - 1)]
         cards.append((last + timedelta(days=wait), streak, key))
         overdue = (day - last).days - wait
         if overdue >= 0:
@@ -93,12 +96,23 @@ def _analyze_with_details(rows, today, budget, subjects, count, duplicates=False
     return report, due_minutes, sorted(tomorrow, key=lambda x: (x["streak"], x["id"]))
 
 
+def parse_intervals(value):
+    import argparse
+
+    tokens = [token.strip() for token in value.split(",")]
+    if not all(token.isascii() and token.isdigit() for token in tokens):
+        raise argparse.ArgumentTypeError("expected whole days separated by commas, e.g. 2,5")
+    return tuple(int(token) for token in tokens)
+
+
 def options(parser):
     parser.add_argument("--today", help="YYYY-MM-DD, defaults to local date")
     parser.add_argument("--budget", type=int, default=25, help="minutes")
     parser.add_argument("--count", type=int, help="maximum number of scheduled questions")
     parser.add_argument("--subject", dest="subjects", action="append", metavar="SUBJECT",
                         help="include this subject in the plan (repeat for more subjects)")
+    parser.add_argument("--intervals", type=parse_intervals, default=INTERVALS, metavar="DAYS",
+                        help="increasing days between reviews by streak (default: 1,3,7,14,30)")
     parser.add_argument("--week", action="store_true",
                         help="also list cards by next due date for seven days")
     parser.add_argument("--duplicates", action="store_true",

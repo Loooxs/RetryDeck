@@ -113,6 +113,17 @@ python retrydeck.py example.csv --today 2026-12-23 --week
 
 M1, C1 and B1 are listed on December 23 and P1 on December 24.
 
+Use `--intervals` to set your own spacing in days. The first number applies to a
+streak of 0, the next to a streak of 1, and so on. Longer streaks keep using the
+last number. The numbers must be positive and increasing.
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 20 --intervals 2,5
+```
+
+This waits 2 days after a miss and 5 days after any correct streak. It schedules
+B1 and M1 for 17 minutes and defers C1.
+
 ## Bring your own data
 
 Copy the header exactly and replace the example rows. Use UTF-8 CSV.
@@ -125,7 +136,7 @@ B1,Biology,Explain why replication needs a primer,2026-12-16,2,5
 P1,Physics,Derive the constant acceleration equations,2026-12-21,1,8
 ```
 
-Give each question a unique ID. Record its last attempt as YYYY-MM-DD, consecutive correct attempts as streak and estimated whole minutes. After practice, edit a personal copy to update the date and increment the streak on a correct answer or reset it to zero on a miss. Review intervals are 1, 3, 7, 14 and then 30 days for streaks 0 through 4 and higher. These are adjustable in the source and are only a planning heuristic. The tool sorts by days overdue, then lower streak, then ID. It skips tasks that do not fit. Without flags it uses the local date and 25 minutes.
+Give each question a unique ID. Record its last attempt as YYYY-MM-DD, consecutive correct attempts as streak and estimated whole minutes. After practice, edit a personal copy to update the date and increment the streak on a correct answer or reset it to zero on a miss. Review intervals are 1, 3, 7, 14 and then 30 days for streaks 0 through 4 and higher. Change them with `--intervals`. They are only a planning heuristic. The tool sorts by days overdue, then lower streak, then ID. It skips tasks that do not fit. Without flags it uses the local date and 25 minutes.
 
 ### Find a bad row
 
