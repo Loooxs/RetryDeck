@@ -251,3 +251,49 @@ class RemainingTests(unittest.TestCase):
                     ], text=True)
                     self.assertIn(f"{planned} minutes planned", output)
                     self.assertIn(f"{remaining} remaining", output.splitlines())
+
+
+class BacklogTests(unittest.TestCase):
+    def test_backlog_independent_of_budget_cli(self):
+        for budget, planned in [(1, 0), (20, 17), (30, 27)]:
+            with self.subTest(budget=budget):
+                output = subprocess.check_output([
+                    sys.executable, "retrydeck.py", "example.csv", "--today", "2026-12-23",
+                    "--budget", str(budget), "--backlog",
+                ], text=True)
+                self.assertIn(f"{planned} minutes planned", output)
+                self.assertEqual(output.splitlines().count("Backlog: 27 minutes due"), 1)
+                self.assertNotIn("P1", output)
+
+    def test_filtered_backlog_with_count(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = folder + "/questions.csv"
+            with open(path, "w", encoding="utf-8", newline="") as stream:
+                stream.write(
+                    "id,subject,prompt,reviewed,streak,minutes\n"
+                    "A,Math,Add,2026-12-21,0,3\n"
+                    "B,Math,Divide,2026-12-22,0,4\n"
+                    "C,Math,Subtract,2026-12-23,0,5\n"
+                    "D,Art,Sketch,2026-12-22,0,9\n"
+                )
+            command = [sys.executable, "retrydeck.py", path, "--today", "2026-12-23",
+                       "--count", "1", "--subject", "Math"]
+            plain = subprocess.check_output(command, text=True)
+            self.assertIn("Due but deferred: B", plain)
+            self.assertNotIn("Backlog", plain)
+            self.assertEqual(subprocess.check_output(command + ["--backlog"], text=True),
+                             plain + "Backlog: 7 minutes due\n")
+
+    def test_no_questions_due(self):
+        output = subprocess.check_output([
+            sys.executable, "retrydeck.py", "example.csv", "--today", "2026-12-23",
+            "--subject", "Physics", "--backlog",
+        ], text=True)
+        self.assertIn("Backlog: 0 minutes due", output)
+
+    def test_backlog_preserves_exports(self):
+        for mode in ("--json", "--markdown"):
+            with self.subTest(mode=mode):
+                command = [sys.executable, "retrydeck.py", "example.csv", "--today", "2026-12-23", mode]
+                self.assertEqual(subprocess.check_output(command + ["--backlog"]),
+                                 subprocess.check_output(command))

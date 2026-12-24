@@ -42,6 +42,18 @@ python retrydeck.py example.csv --today 2026-12-23 --budget 10 --count 1
 The first command schedules M1 only; the second skips M1 (12 minutes) and
 schedules C1 (10 minutes) instead.
 
+## Check the backlog
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 20 --backlog
+```
+
+The plain-text plan ends with `Backlog: 27 minutes due`. M1 and B1 take
+17 minutes together, and deferred C1 adds 10. P1 is due tomorrow.
+The total follows `--subject` filters and counts each due question once,
+even if `--budget` or `--count` keeps it out of the plan. JSON and Markdown
+exports stay unchanged.
+
 ## Explain the review order
 
 ```sh

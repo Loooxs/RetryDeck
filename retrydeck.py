@@ -5,6 +5,11 @@ FIELDS = "id subject prompt reviewed streak minutes"
 
 
 def analyze(rows, today=None, budget=25, subjects=None, count=None):
+    report, _ = _analyze_with_backlog(rows, today, budget, subjects, count)
+    return report
+
+
+def _analyze_with_backlog(rows, today, budget, subjects, count):
     day = date.fromisoformat(today) if today else date.today()
     if budget < 1:
         raise ValueError("budget must be positive")
@@ -26,6 +31,7 @@ def analyze(rows, today=None, budget=25, subjects=None, count=None):
         if overdue >= 0:
             due.append(dict(id=key, subject=row["subject"], prompt=row["prompt"],
                             minutes=cost, days_overdue=overdue, streak=streak))
+    due_minutes = sum(item["minutes"] for item in due)
     plan, deferred = [], []
     remaining = budget
     for item in sorted(due, key=lambda x: (-x["days_overdue"], x["streak"], x["id"])):
@@ -34,7 +40,8 @@ def analyze(rows, today=None, budget=25, subjects=None, count=None):
             remaining -= item["minutes"]
         else:
             deferred.append(item["id"])
-    return dict(day=str(day), minutes=budget - remaining, plan=plan, deferred=deferred)
+    report = dict(day=str(day), minutes=budget - remaining, plan=plan, deferred=deferred)
+    return report, due_minutes
 
 
 def options(parser):
@@ -45,7 +52,7 @@ def options(parser):
                         help="include this subject in the plan (repeat for more subjects)")
 
 
-def render(report, explain=False, *, budget=None):
+def render(report, explain=False, *, budget=None, backlog=None):
     lines = [f"{report['day']} • {report['minutes']} minutes planned"]
     if explain:
         lines.append("Most overdue first. Ties go to the lower streak, then ascending ID.")
@@ -63,6 +70,9 @@ def render(report, explain=False, *, budget=None):
         lines.append(f"{remaining} {unit} remaining")
     if report["deferred"]:
         lines.append("Due but deferred: " + ", ".join(report["deferred"]))
+    if backlog is not None:
+        unit = "minute" if backlog == 1 else "minutes"
+        lines.append(f"Backlog: {backlog} {unit} due")
     return "\n".join(lines)
 
 
@@ -112,6 +122,8 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file")
+    parser.add_argument("--backlog", action="store_true",
+                        help="show total minutes due in plain text, including deferred questions")
     parser.add_argument("--explain", action="store_true",
                         help="show review order, overdue days and streaks in plain text")
     output = parser.add_mutually_exclusive_group()
@@ -120,11 +132,12 @@ def main():
     options(parser)
     args = vars(parser.parse_args())
     path = args.pop("file")
+    show_backlog = args.pop("backlog")
     explain = args.pop("explain")
     as_json = args.pop("json")
     as_markdown = args.pop("markdown")
     try:
-        report = analyze(load(path), **args)
+        report, due_minutes = _analyze_with_backlog(load(path), **args)
     except (OSError, ValueError, csv.Error, OverflowError) as error:
         parser.error(str(error))
     if as_json:
@@ -132,7 +145,8 @@ def main():
     elif as_markdown:
         print(render_markdown(report))
     else:
-        print(render(report, explain=explain, budget=args["budget"]))
+        print(render(report, explain=explain, budget=args["budget"],
+                     backlog=due_minutes if show_backlog else None))
 
 
 if __name__ == "__main__":
