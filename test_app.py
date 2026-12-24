@@ -77,3 +77,55 @@ class SubjectTests(unittest.TestCase):
     def test_unknown_subject(self):
         report = app.analyze(self.rows, "2026-12-23", subjects=["History"])
         self.assertEqual(report, dict(day="2026-12-23", minutes=0, plan=[], deferred=[]))
+
+
+class RoundRobinTests(unittest.TestCase):
+    def card(self, key, subject, reviewed, minutes=5):
+        return dict(id=key, subject=subject, prompt=f"Prompt {key}", reviewed=reviewed,
+                    streak="0", minutes=str(minutes))
+
+    def ids(self, rows, budget=60, **options):
+        report = app.analyze(rows, "2026-12-23", budget, **options)
+        return [item["id"] for item in report["plan"]], report["deferred"]
+
+    def setUp(self):
+        self.rows = [
+            self.card("M1", "Math", "2026-12-10"),
+            self.card("M2", "Math", "2026-12-11"),
+            self.card("M3", "Math", "2026-12-12"),
+            self.card("B1", "Biology", "2026-12-20"),
+            self.card("B2", "Biology", "2026-12-21"),
+        ]
+
+    def test_first_two_picks_differ_in_subject(self):
+        self.assertEqual(self.ids(self.rows, 10), (["M1", "M2"], ["M3", "B1", "B2"]))
+        self.assertEqual(self.ids(self.rows, 10, round_robin=True),
+                         (["M1", "B1"], ["M2", "M3", "B2"]))
+
+    def test_order_within_subject_is_kept(self):
+        self.assertEqual(self.ids(self.rows, round_robin=True),
+                         (["M1", "B1", "M2", "B2", "M3"], []))
+
+    def test_long_card_gives_its_turn_to_the_same_subject(self):
+        self.rows[0]["minutes"] = "50"
+        self.assertEqual(self.ids(self.rows, 10, round_robin=True),
+                         (["M2", "B1"], ["M1", "M3", "B2"]))
+
+    def test_single_subject_matches_default(self):
+        self.assertEqual(self.ids(self.rows[:3], 10, round_robin=True),
+                         self.ids(self.rows[:3], 10))
+
+    def test_subject_filter_still_applies(self):
+        self.assertEqual(self.ids(self.rows, subjects=["Biology"], round_robin=True),
+                         (["B1", "B2"], []))
+
+    def test_nothing_due(self):
+        rows = [self.card("M1", "Math", "2026-12-23")]
+        self.assertEqual(self.ids(rows, round_robin=True), ([], []))
+
+    def test_cli(self):
+        raw = subprocess.check_output([
+            sys.executable, "retrydeck.py", "example.csv", "--today", "2026-12-23",
+            "--round-robin", "--json"])
+        rows = app.load("example.csv")
+        self.assertEqual(json.loads(raw), app.analyze(rows, "2026-12-23", round_robin=True))

@@ -4,7 +4,27 @@ from datetime import date
 FIELDS = "id subject prompt reviewed streak minutes"
 
 
-def analyze(rows, today=None, budget=25, subjects=None):
+def pick(due, budget, round_robin=False):
+    """Choose cards that fit, taking one per subject per round if asked."""
+    queues = {}
+    for item in due:
+        queues.setdefault(item["subject"] if round_robin else None, []).append(item)
+    waiting = list(queues.values())
+    plan = []
+    while waiting:
+        for queue in waiting:
+            # A card that does not fit gives its turn to the next in its subject.
+            while queue:
+                item = queue.pop(0)
+                if item["minutes"] <= budget:
+                    plan.append(item)
+                    budget -= item["minutes"]
+                    break
+        waiting = [queue for queue in waiting if queue]
+    return plan
+
+
+def analyze(rows, today=None, budget=25, subjects=None, round_robin=False):
     day = date.fromisoformat(today) if today else date.today()
     if budget < 1:
         raise ValueError("budget must be positive")
@@ -24,15 +44,12 @@ def analyze(rows, today=None, budget=25, subjects=None):
         if overdue >= 0:
             due.append(dict(id=key, subject=row["subject"], prompt=row["prompt"],
                             minutes=cost, days_overdue=overdue, streak=streak))
-    plan, deferred = [], []
-    remaining = budget
-    for item in sorted(due, key=lambda x: (-x["days_overdue"], x["streak"], x["id"])):
-        if item["minutes"] <= remaining:
-            plan.append(item)
-            remaining -= item["minutes"]
-        else:
-            deferred.append(item["id"])
-    return dict(day=str(day), minutes=budget - remaining, plan=plan, deferred=deferred)
+    due.sort(key=lambda x: (-x["days_overdue"], x["streak"], x["id"]))
+    plan = pick(due, budget, round_robin)
+    planned = {item["id"] for item in plan}
+    deferred = [item["id"] for item in due if item["id"] not in planned]
+    return dict(day=str(day), minutes=sum(item["minutes"] for item in plan),
+                plan=plan, deferred=deferred)
 
 
 def options(parser):
@@ -40,6 +57,8 @@ def options(parser):
     parser.add_argument("--budget", type=int, default=25, help="minutes")
     parser.add_argument("--subject", dest="subjects", action="append", metavar="SUBJECT",
                         help="include this subject in the plan (repeat for more subjects)")
+    parser.add_argument("--round-robin", action="store_true",
+                        help="take turns between subjects")
 
 
 def render(report):

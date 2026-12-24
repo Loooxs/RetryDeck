@@ -26,6 +26,18 @@ python retrydeck.py example.csv --today 2026-12-23 --budget 20 --subject Chemist
 Chemistry alone schedules C1 for 10 minutes. Adding Biology schedules B1 too,
 for 15 minutes total. If no subject matches, the plan and deferred list are empty.
 
+Use `--round-robin` to take turns between subjects:
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 20 --round-robin
+```
+
+Each round takes one card from every subject that still has cards due. The
+subject with the most urgent card goes first. Cards within a subject keep
+their usual order. If a card does not fit, the next card in that subject that
+fits takes its turn. The example has one card per subject, so its plan does not
+change. The flag matters when one subject has several cards due.
+
 ## Bring your own data
 
 Copy the header exactly and replace the example rows. Use UTF-8 CSV.
