@@ -180,6 +180,26 @@ plan never ends with one. Questions are not split, so work can run past N before
 the break. In JSON, the question after a break has a `break_before` field with
 the break length.
 
+## Review with hints
+
+Save your hints as `hints.csv`, with one row per question:
+
+```csv
+id,hint
+M1,Use the definition with epsilon equal to 1
+```
+
+Then step through the plan one question at a time:
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 20 --interactive --hints hints.csv
+```
+
+Type `hint` to see the hint, `next` to move on or `quit` to stop. Hints stay
+hidden until you ask. Leave out questions that have no hint. B1 has none here,
+so asking for one says so. Unknown and repeated IDs are errors. `--interactive`
+also works without a hints file, but not with `--json` or `--markdown`.
+
 ## Bring your own data
 
 Copy the header exactly and replace the example rows. Use UTF-8 CSV.

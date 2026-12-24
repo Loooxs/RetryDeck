@@ -4,6 +4,7 @@ from datetime import date, timedelta
 FIELDS = "id subject prompt reviewed streak minutes"
 TAG_FIELDS = "id tag"
 RESULT_FIELDS = "id result"
+HINT_FIELDS = "id hint"
 INTERVALS = (1, 3, 7, 14, 30)
 
 
@@ -178,6 +179,10 @@ def options(parser):
                         help="also list repeated prompts within a subject")
 
 
+def render_item(item):
+    return f"[ ] {item['id']} ({item['minutes']} min) {item['subject']} — {item['prompt']}"
+
+
 def render(report, explain=False, *, budget=None, backlog=None, tomorrow=None):
     lines = [f"{report['day']} • {report['minutes']} minutes planned"]
     if "due_minutes" in report:
@@ -187,7 +192,7 @@ def render(report, explain=False, *, budget=None, backlog=None, tomorrow=None):
     for item in report["plan"]:
         if "break_before" in item:
             lines.append(f"    Break ({item['break_before']} min)")
-        lines.append(f"[ ] {item['id']} ({item['minutes']} min) {item['subject']} — {item['prompt']}")
+        lines.append(render_item(item))
         if explain:
             days = item["days_overdue"]
             due = f"{days} day{'s' if days != 1 else ''} overdue"
@@ -242,6 +247,40 @@ def render_markdown(report):
             prompt = escape_markdown(item["prompt"])
             lines.append(f"- [ ] {key} ({item['minutes']} min) — {prompt}")
     return "\n".join(lines)
+
+
+def match_hints(rows, hint_rows):
+    known, hints = {row["id"] for row in rows}, {}
+    for row in hint_rows:
+        if row["id"] not in known:
+            raise ValueError(f"unknown ID in hints: {row['id']}")
+        if row["id"] in hints:
+            raise ValueError(f"duplicate ID in hints: {row['id']}")
+        hints[row["id"]] = row["hint"]
+    return hints
+
+
+def review(report, hints):
+    print(f"{report['day']} • {report['minutes']} minutes planned")
+    for item in report["plan"]:
+        if "break_before" in item:
+            print(f"    Break ({item['break_before']} min)")
+        print(render_item(item))
+        while True:
+            try:
+                command = input("hint, next or quit: ").strip().lower()
+            except EOFError:
+                print()
+                return
+            if command == "hint":
+                print("Hint: " + hints[item["id"]] if item["id"] in hints else "No hint for this question.")
+            elif command == "next":
+                break
+            elif command == "quit":
+                return
+            else:
+                print("Type hint, next or quit.")
+    print("End of plan.")
 
 
 def load(path, fields=FIELDS):
@@ -299,6 +338,10 @@ def main():
     output.add_argument("--json", action="store_true")
     output.add_argument("--markdown", action="store_true", help="print a Markdown checklist by subject")
     parser.add_argument("--due-minutes", action="store_true", help="show total minutes due before budgeting")
+    parser.add_argument("--interactive", action="store_true",
+                        help="step through the plan one question at a time")
+    parser.add_argument("--hints", metavar="FILE",
+                        help="CSV with id,hint columns, needs --interactive")
     options(parser)
     args = vars(parser.parse_args())
     path = args.pop("file")
@@ -307,6 +350,11 @@ def main():
     explain = args.pop("explain")
     as_json = args.pop("json")
     as_markdown = args.pop("markdown")
+    interactive, hint_file = args.pop("interactive"), args.pop("hints")
+    if hint_file is not None and not interactive:
+        parser.error("--hints needs --interactive")
+    if interactive and (as_json or as_markdown):
+        parser.error("--interactive cannot be combined with --json or --markdown")
     tag_file = args.pop("tag_file")
     results, output = args.pop("results"), args.pop("output")
     if (results is None) != (output is None):
@@ -314,6 +362,7 @@ def main():
     try:
         args["mappings"] = load(tag_file, TAG_FIELDS) if tag_file is not None else None
         rows = load(path)
+        hints = match_hints(rows, load(hint_file, HINT_FIELDS)) if hint_file is not None else {}
         if results is not None:
             rows = record(rows, load(results, RESULT_FIELDS), args["today"])
         report, backlog, tomorrow = _analyze_with_details(rows, **args)
@@ -321,7 +370,9 @@ def main():
             save(output, rows)
     except (OSError, ValueError, csv.Error, OverflowError) as error:
         parser.error(str(error))
-    if as_json:
+    if interactive:
+        review(report, hints)
+    elif as_json:
         print(json.dumps(report, indent=2))
     elif as_markdown:
         print(render_markdown(report))
