@@ -4,7 +4,7 @@ from datetime import date
 FIELDS = "id subject prompt reviewed streak minutes"
 
 
-def analyze(rows, today=None, budget=25, subjects=None):
+def analyze(rows, today=None, budget=25, subjects=None, due_minutes=False):
     day = date.fromisoformat(today) if today else date.today()
     if budget < 1:
         raise ValueError("budget must be positive")
@@ -32,7 +32,10 @@ def analyze(rows, today=None, budget=25, subjects=None):
             remaining -= item["minutes"]
         else:
             deferred.append(item["id"])
-    return dict(day=str(day), minutes=budget - remaining, plan=plan, deferred=deferred)
+    report = dict(day=str(day), minutes=budget - remaining, plan=plan, deferred=deferred)
+    if due_minutes:
+        report["due_minutes"] = sum(item["minutes"] for item in due)
+    return report
 
 
 def options(parser):
@@ -44,6 +47,8 @@ def options(parser):
 
 def render(report):
     lines = [f"{report['day']} • {report['minutes']} minutes planned"]
+    if "due_minutes" in report:
+        lines.append(f"{report['due_minutes']} minutes due")
     for item in report["plan"]:
         lines.append(f"[ ] {item['id']} ({item['minutes']} min) {item['subject']} — {item['prompt']}")
     if report["deferred"]:
@@ -76,6 +81,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--due-minutes", action="store_true", help="show total minutes due before budgeting")
     options(parser)
     args = vars(parser.parse_args())
     path = args.pop("file")

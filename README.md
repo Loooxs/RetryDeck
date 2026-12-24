@@ -26,6 +26,9 @@ python retrydeck.py example.csv --today 2026-12-23 --budget 20 --subject Chemist
 Chemistry alone schedules C1 for 10 minutes. Adding Biology schedules B1 too,
 for 15 minutes total. If no subject matches, the plan and deferred list are empty.
 
+Use `--due-minutes` to show total time for all due questions before the budget is applied.
+It respects `--subject` and adds a `due_minutes` field with `--json`.
+
 ## Bring your own data
 
 Copy the header exactly and replace the example rows. Use UTF-8 CSV.

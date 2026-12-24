@@ -77,3 +77,17 @@ class SubjectTests(unittest.TestCase):
     def test_unknown_subject(self):
         report = app.analyze(self.rows, "2026-12-23", subjects=["History"])
         self.assertEqual(report, dict(day="2026-12-23", minutes=0, plan=[], deferred=[]))
+
+
+class BacklogTests(unittest.TestCase):
+    command = [sys.executable, "retrydeck.py", "example.csv", "--today", "2026-12-23", "--due-minutes"]
+
+    def test_due_minutes_is_independent_of_budget(self):
+        for budget in ("1", "20", "60"):
+            with self.subTest(budget=budget):
+                raw = subprocess.check_output(self.command + ["--json", "--budget", budget])
+                self.assertEqual(json.loads(raw)["due_minutes"], 27)
+
+    def test_due_minutes_respects_subject_filter(self):
+        raw = subprocess.check_output(self.command + ["--subject", "No such subject"], encoding="utf-8")
+        self.assertIn("0 minutes due", raw)
