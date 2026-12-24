@@ -39,6 +39,32 @@ def find_duplicates(rows):
             for (subject, _), ids in groups.items() if len(ids) > 1]
 
 
+def pick(due, budget, count=None, round_robin=False, break_after=None, break_minutes=5):
+    """Choose cards that fit, taking one per subject per round if asked."""
+    limit = len(due) if count is None else count
+    queues = {}
+    for item in due:
+        queues.setdefault(item["subject"] if round_robin else None, []).append(item)
+    waiting = list(queues.values())
+    plan, worked = [], 0
+    while waiting and len(plan) < limit:
+        for queue in waiting:
+            # A card that does not fit gives its turn to the next in its subject.
+            while queue and len(plan) < limit:
+                item = queue.pop(0)
+                pause = break_minutes if break_after is not None and worked >= break_after else 0
+                if pause + item["minutes"] <= budget:
+                    if pause:
+                        item["break_before"] = pause
+                        worked = 0
+                    plan.append(item)
+                    budget -= pause + item["minutes"]
+                    worked += item["minutes"]
+                    break
+        waiting = [queue for queue in waiting if queue]
+    return plan
+
+
 def analyze(rows, today=None, budget=25, subjects=None, count=None, **details):
     report, _, _ = _analyze_with_details(rows, today, budget, subjects, count, **details)
     return report
@@ -46,7 +72,8 @@ def analyze(rows, today=None, budget=25, subjects=None, count=None, **details):
 
 def _analyze_with_details(rows, today, budget, subjects, count, duplicates=False,
                           week=False, intervals=INTERVALS, due_minutes=False,
-                          tags=None, mappings=None, break_after=None, break_minutes=None):
+                          tags=None, mappings=None, break_after=None, break_minutes=None,
+                          round_robin=False):
     day = date.fromisoformat(today) if today else date.today()
     if budget < 1:
         raise ValueError("budget must be positive")
@@ -98,20 +125,12 @@ def _analyze_with_details(rows, today, budget, subjects, count, duplicates=False
     if unknown:
         raise ValueError(f"unknown ID in tags file: {', '.join(sorted(unknown))}")
     backlog = sum(item["minutes"] for item in due)
-    plan, deferred = [], []
-    remaining, worked = budget, 0
-    for item in sorted(due, key=lambda x: (-x["days_overdue"], x["streak"], x["id"])):
-        pause = break_minutes if break_after is not None and worked >= break_after else 0
-        if pause + item["minutes"] <= remaining and (count is None or len(plan) < count):
-            if pause:
-                item["break_before"] = pause
-                worked = 0
-            plan.append(item)
-            remaining -= pause + item["minutes"]
-            worked += item["minutes"]
-        else:
-            deferred.append(item["id"])
-    report = dict(day=str(day), minutes=budget - remaining, plan=plan, deferred=deferred)
+    due.sort(key=lambda x: (-x["days_overdue"], x["streak"], x["id"]))
+    plan = pick(due, budget, count, round_robin, break_after, break_minutes)
+    planned = {item["id"] for item in plan}
+    deferred = [item["id"] for item in due if item["id"] not in planned]
+    used = sum(item["minutes"] + item.get("break_before", 0) for item in plan)
+    report = dict(day=str(day), minutes=used, plan=plan, deferred=deferred)
     if due_minutes:
         report["due_minutes"] = backlog
     if week:
@@ -167,6 +186,8 @@ def options(parser):
     parser.add_argument("--results", metavar="FILE",
                         help="CSV with id,result columns, each result correct or missed")
     parser.add_argument("--output", metavar="FILE", help="new CSV for the updated questions")
+    parser.add_argument("--round-robin", action="store_true",
+                        help="take turns between subjects")
     parser.add_argument("--break-after", type=int, metavar="N",
                         help="take a break after at least N minutes of work")
     parser.add_argument("--break-minutes", type=int, metavar="M",
@@ -183,12 +204,13 @@ def render_item(item):
     return f"[ ] {item['id']} ({item['minutes']} min) {item['subject']} — {item['prompt']}"
 
 
-def render(report, explain=False, *, budget=None, backlog=None, tomorrow=None):
+def render(report, explain=False, *, round_robin=False, budget=None, backlog=None, tomorrow=None):
     lines = [f"{report['day']} • {report['minutes']} minutes planned"]
     if "due_minutes" in report:
         lines.append(f"{report['due_minutes']} minutes due")
     if explain:
-        lines.append("Most overdue first. Ties go to the lower streak, then ascending ID.")
+        order = "Subjects take turns, most overdue first within each." if round_robin else "Most overdue first."
+        lines.append(f"{order} Ties go to the lower streak, then ascending ID.")
     for item in report["plan"]:
         if "break_before" in item:
             lines.append(f"    Break ({item['break_before']} min)")
@@ -377,7 +399,7 @@ def main():
     elif as_markdown:
         print(render_markdown(report))
     else:
-        print(render(report, explain=explain, budget=args["budget"],
+        print(render(report, explain=explain, round_robin=args["round_robin"], budget=args["budget"],
                      backlog=backlog if show_backlog else None,
                      tomorrow=tomorrow if show_tomorrow else None))
 
