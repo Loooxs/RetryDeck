@@ -12,7 +12,10 @@ python retrydeck.py example.csv --today 2026-12-23 --json
 python retrydeck.py --help
 ```
 
-On December 23 the first command schedules M1 and B1 for 17 minutes. C1 needs ten minutes and is deferred. P1 is due tomorrow.
+On December 23 the first command schedules M1 and B1 for 17 minutes.
+The line beneath the plan shows `3 minutes remaining` from the 20-minute
+budget. C1 needs ten minutes and is deferred. P1 is due tomorrow.
+If nothing fits, the full budget remains. JSON and Markdown are unchanged.
 
 Use `--subject` to give selected subjects the full time budget. Repeat it to
 include more subjects. Names match exactly, including case. Repeating a name
@@ -25,6 +28,68 @@ python retrydeck.py example.csv --today 2026-12-23 --budget 20 --subject Chemist
 
 Chemistry alone schedules C1 for 10 minutes. Adding Biology schedules B1 too,
 for 15 minutes total. If no subject matches, the plan and deferred list are empty.
+
+Use `--count` to cap the number of scheduled questions alongside the time
+budget. The cap must be a positive integer; omit it for no question limit.
+Questions that do not fit the budget do not consume the cap, and all other
+due questions in the selected subjects remain deferred.
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 20 --count 1
+python retrydeck.py example.csv --today 2026-12-23 --budget 10 --count 1
+```
+
+The first command schedules M1 only; the second skips M1 (12 minutes) and
+schedules C1 (10 minutes) instead.
+
+## Preview tomorrow's reviews
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 20 --tomorrow
+```
+
+P1 appears in a separate section because it is due on December 24.
+The preview includes only questions due exactly one day after `--today`.
+It respects subject filters, sorts by lower streak then ascending ID, and
+does not use today's budget or question limit. JSON and Markdown are unchanged.
+
+## Check the backlog
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 20 --backlog
+```
+
+The plain-text plan ends with `Backlog: 27 minutes due`. M1 and B1 take
+17 minutes together, and deferred C1 adds 10. P1 is due tomorrow.
+The total follows `--subject` filters and counts each due question once,
+even if `--budget` or `--count` keeps it out of the plan. JSON and Markdown
+exports stay unchanged.
+
+## Explain the review order
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 20 --explain
+```
+
+The most overdue question comes first. For ties, the lower streak comes
+first, followed by ascending question ID. Here M1 is three days overdue
+with a streak of 1. B1 is due today with a streak of 2.
+The flag adds details to plain text only. JSON and Markdown stay unchanged.
+
+## Print a checklist
+
+Save the scheduled questions as Markdown and open the file in a Markdown
+viewer to print it.
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 20 --markdown > review.md
+```
+
+Subjects appear in the order they first occur in the plan. This example
+lists M1 under Analysis and B1 under Biology. It omits deferred C1 and
+not-yet-due P1. Choose either `--markdown` or `--json` for a single run.
+
+## More options
 
 Use `--duplicates` to also list questions in the same subject that have the same
 prompt. Case and extra spaces are ignored, but punctuation counts. It checks the
