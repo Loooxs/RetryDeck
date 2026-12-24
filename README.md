@@ -26,6 +26,19 @@ python retrydeck.py example.csv --today 2026-12-23 --budget 20 --subject Chemist
 Chemistry alone schedules C1 for 10 minutes. Adding Biology schedules B1 too,
 for 15 minutes total. If no subject matches, the plan and deferred list are empty.
 
+Use `--break-after N` to add a break once you have worked at least N minutes.
+Breaks last 5 minutes unless you set `--break-minutes`.
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 40 --break-after 10 --break-minutes 5
+```
+
+This plans M1, C1 and B1 with a break between each, for 37 minutes. Breaks count toward the budget
+and the total. A break is only added when another question fits after it, so the
+plan never ends with one. Questions are not split, so work can run past N before
+the break. In JSON, the question after a break has a `break_before` field with
+the break length.
+
 ## Bring your own data
 
 Copy the header exactly and replace the example rows. Use UTF-8 CSV.
