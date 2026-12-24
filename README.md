@@ -39,6 +39,19 @@ python retrydeck.py example.csv --today 2026-12-23 --budget 10 --count 1
 The first command schedules M1 only; the second skips M1 (12 minutes) and
 schedules C1 (10 minutes) instead.
 
+## Print a checklist
+
+Save the scheduled questions as Markdown and open the file in a Markdown
+viewer to print it.
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 20 --markdown > review.md
+```
+
+Subjects appear in the order they first occur in the plan. This example
+lists M1 under Analysis and B1 under Biology. It omits deferred C1 and
+not-yet-due P1. Choose either `--markdown` or `--json` for a single run.
+
 ## Bring your own data
 
 Copy the header exactly and replace the example rows. Use UTF-8 CSV.

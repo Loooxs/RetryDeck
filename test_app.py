@@ -136,3 +136,53 @@ class CountTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 2)
                 self.assertIn("count must be positive", result.stderr)
+
+
+class MarkdownTests(unittest.TestCase):
+    def test_example_cli(self):
+        output = subprocess.check_output([
+            sys.executable, "retrydeck.py", "example.csv", "--today", "2026-12-23",
+            "--budget", "20", "--markdown",
+        ], text=True)
+        self.assertEqual(output.count("- [ ] "), 2)
+        for key in ("M1", "B1"):
+            self.assertEqual(output.count(key), 1)
+        for key in ("C1", "P1"):
+            self.assertNotIn(key, output)
+
+    def test_grouping_and_escaping(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = folder + "/questions.csv"
+            with open(path, "w", encoding="utf-8", newline="") as stream:
+                stream.write(
+                    "id,subject,prompt,reviewed,streak,minutes\n"
+                    'A_1,Z*,"[link](url)\n- [ ] <tag>",2026-12-18,0,2\n'
+                    "B,Art,Sketch,2026-12-19,0,3\n"
+                    "C,Z*,Review,2026-12-20,0,4\n"
+                )
+            report = app.analyze(app.load(path), "2026-12-23")
+        lines = app.render_markdown(report).splitlines()
+        self.assertEqual([line for line in lines if line.startswith("## ")],
+                         [r"## Z\*", "## Art"])
+        self.assertEqual([line for line in lines if line.startswith("- ")], [
+            r"- [ ] A\_1 (2 min) — \[link\]\(url\) - \[ \] \<tag\>",
+            "- [ ] C (4 min) — Review",
+            "- [ ] B (3 min) — Sketch",
+        ])
+
+    def test_empty_plan(self):
+        report = app.analyze(app.load("example.csv"), "2026-12-23", budget=1)
+        output = app.render_markdown(report)
+        self.assertIn("No questions scheduled.", output)
+        self.assertNotIn("- [ ]", output)
+        self.assertNotIn("## ", output)
+        for key in report["deferred"]:
+            self.assertNotIn(key, output)
+
+    def test_conflicting_modes_cli(self):
+        result = subprocess.run([
+            sys.executable, "retrydeck.py", "example.csv", "--markdown", "--json",
+        ], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("not allowed with argument", result.stderr)
+        self.assertEqual(result.stdout, "")
