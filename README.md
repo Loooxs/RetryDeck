@@ -124,6 +124,9 @@ python retrydeck.py example.csv --today 2026-12-23 --budget 20 --intervals 2,5
 This waits 2 days after a miss and 5 days after any correct streak. It schedules
 B1 and M1 for 17 minutes and defers C1.
 
+Use `--due-minutes` to show total time for all due questions before the budget is applied.
+It respects `--subject` and adds a `due_minutes` field with `--json`.
+
 ## Bring your own data
 
 Copy the header exactly and replace the example rows. Use UTF-8 CSV.

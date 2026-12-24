@@ -42,7 +42,7 @@ def analyze(rows, today=None, budget=25, subjects=None, count=None, **details):
 
 
 def _analyze_with_details(rows, today, budget, subjects, count, duplicates=False,
-                          week=False, intervals=INTERVALS):
+                          week=False, intervals=INTERVALS, due_minutes=False):
     day = date.fromisoformat(today) if today else date.today()
     if budget < 1:
         raise ValueError("budget must be positive")
@@ -78,7 +78,7 @@ def _analyze_with_details(rows, today, budget, subjects, count, duplicates=False
         elif overdue == -1:
             tomorrow.append(dict(id=key, subject=row["subject"], prompt=row["prompt"],
                                  minutes=cost, streak=streak))
-    due_minutes = sum(item["minutes"] for item in due)
+    backlog = sum(item["minutes"] for item in due)
     plan, deferred = [], []
     remaining = budget
     for item in sorted(due, key=lambda x: (-x["days_overdue"], x["streak"], x["id"])):
@@ -88,12 +88,14 @@ def _analyze_with_details(rows, today, budget, subjects, count, duplicates=False
         else:
             deferred.append(item["id"])
     report = dict(day=str(day), minutes=budget - remaining, plan=plan, deferred=deferred)
+    if due_minutes:
+        report["due_minutes"] = backlog
     if week:
         report["week"] = forecast(cards, day)
     if duplicates:
         report["duplicates"] = find_duplicates(
             row for row in rows if not selected or row["subject"] in selected)
-    return report, due_minutes, sorted(tomorrow, key=lambda x: (x["streak"], x["id"]))
+    return report, backlog, sorted(tomorrow, key=lambda x: (x["streak"], x["id"]))
 
 
 def parse_intervals(value):
@@ -121,6 +123,8 @@ def options(parser):
 
 def render(report, explain=False, *, budget=None, backlog=None, tomorrow=None):
     lines = [f"{report['day']} • {report['minutes']} minutes planned"]
+    if "due_minutes" in report:
+        lines.append(f"{report['due_minutes']} minutes due")
     if explain:
         lines.append("Most overdue first. Ties go to the lower streak, then ascending ID.")
     for item in report["plan"]:
@@ -217,6 +221,7 @@ def main():
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--json", action="store_true")
     output.add_argument("--markdown", action="store_true", help="print a Markdown checklist by subject")
+    parser.add_argument("--due-minutes", action="store_true", help="show total minutes due before budgeting")
     options(parser)
     args = vars(parser.parse_args())
     path = args.pop("file")
@@ -226,7 +231,7 @@ def main():
     as_json = args.pop("json")
     as_markdown = args.pop("markdown")
     try:
-        report, due_minutes, tomorrow = _analyze_with_details(load(path), **args)
+        report, backlog, tomorrow = _analyze_with_details(load(path), **args)
     except (OSError, ValueError, csv.Error, OverflowError) as error:
         parser.error(str(error))
     if as_json:
@@ -235,7 +240,7 @@ def main():
         print(render_markdown(report))
     else:
         print(render(report, explain=explain, budget=args["budget"],
-                     backlog=due_minutes if show_backlog else None,
+                     backlog=backlog if show_backlog else None,
                      tomorrow=tomorrow if show_tomorrow else None))
 
 
