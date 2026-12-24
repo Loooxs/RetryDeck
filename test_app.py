@@ -77,3 +77,52 @@ class SubjectTests(unittest.TestCase):
     def test_unknown_subject(self):
         report = app.analyze(self.rows, "2026-12-23", subjects=["History"])
         self.assertEqual(report, dict(day="2026-12-23", minutes=0, plan=[], deferred=[]))
+
+
+class RecordErrorTests(unittest.TestCase):
+    HEADER = "id,subject,prompt,reviewed,streak,minutes\n"
+    GOOD = "M1,Math,Find the slope,2026-12-18,0,20\n"
+
+    def run_cli(self, text):
+        with tempfile.TemporaryDirectory() as directory:
+            path = directory + "/questions.csv"
+            with open(path, "w", encoding="utf-8", newline="") as stream:
+                stream.write(self.HEADER + text)
+            return subprocess.run([sys.executable, "retrydeck.py", path, "--today", "2026-12-23"],
+                                  capture_output=True, text=True)
+
+    def assert_error(self, text, expected):
+        result = self.run_cli(text)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertIn(f"error: {expected}", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        return result.stderr
+
+    def test_bad_date_in_second_record(self):
+        self.assert_error(self.GOOD + "M2,Math,Find the area,2026-13-01,0,5\n",
+                          "record 2, column reviewed: expected a YYYY-MM-DD date")
+
+    def test_bad_streak_after_multiline_prompt(self):
+        stderr = self.assert_error(
+            'M1,Math,"Hidden first,\nhidden second",2026-12-18,0,20\n'
+            "M2,Math,Hidden third,2026-12-18,two,5\n",
+            "record 2, column streak: expected a whole number")
+        self.assertNotIn("hidden", stderr.lower())
+
+    def test_other_columns(self):
+        cases = {
+            "M2,Math,Find the area,2026-12-18,0,1.5\n": "column minutes: expected a whole number",
+            "M2,Math,Find the area,2026-12-18,0,0\n": "column minutes: must be at least 1",
+            "M2,Math,Find the area,2026-12-18,-1,5\n": "column streak: must be zero or more",
+            "M2,Math,Find the area,2026-12-24,0,5\n": "column reviewed: date is after 2026-12-23",
+            "M1,Math,Find the area,2026-12-18,0,5\n": "column id: duplicate ID 'M1'",
+        }
+        for row, expected in cases.items():
+            with self.subTest(expected=expected):
+                self.assert_error(self.GOOD + row, f"record 2, {expected}")
+
+    def test_malformed_records(self):
+        self.assert_error(self.GOOD + "M2,Math,Find the area,2026-12-18,0\n",
+                          "record 2: missing or extra field near line 3")
+        self.assert_error(self.GOOD + 'M2,Math,"Find the area,2026-12-18,0,5\n', "record 2: ")
