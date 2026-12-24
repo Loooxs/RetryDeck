@@ -1,15 +1,13 @@
 """Plan a timed review of missed questions."""
-from datetime import date
+from datetime import date, timedelta
 
 FIELDS = "id subject prompt reviewed streak minutes"
 
 
-def analyze(rows, today=None, budget=25, subjects=None):
-    day = date.fromisoformat(today) if today else date.today()
-    if budget < 1:
-        raise ValueError("budget must be positive")
+def rank(rows, day, subjects=None):
+    """Check every card and sort the selected ones by urgency."""
     selected = set(subjects or ())
-    due, seen = [], set()
+    cards, seen = [], set()
     for row in rows:
         key = row["id"]
         streak, cost = int(row["streak"]), int(row["minutes"])
@@ -21,12 +19,20 @@ def analyze(rows, today=None, budget=25, subjects=None):
             continue
         wait = (1, 3, 7, 14, 30)[min(streak, 4)]
         overdue = (day - last).days - wait
-        if overdue >= 0:
-            due.append(dict(id=key, subject=row["subject"], prompt=row["prompt"],
-                            minutes=cost, days_overdue=overdue, streak=streak))
+        cards.append(dict(id=key, subject=row["subject"], prompt=row["prompt"],
+                          minutes=cost, days_overdue=overdue, streak=streak))
+    return sorted(cards, key=lambda x: (-x["days_overdue"], x["streak"], x["id"]))
+
+
+def analyze(rows, today=None, budget=25, subjects=None):
+    day = date.fromisoformat(today) if today else date.today()
+    if budget < 1:
+        raise ValueError("budget must be positive")
     plan, deferred = [], []
     remaining = budget
-    for item in sorted(due, key=lambda x: (-x["days_overdue"], x["streak"], x["id"])):
+    for item in rank(rows, day, subjects):
+        if item["days_overdue"] < 0:
+            continue
         if item["minutes"] <= remaining:
             plan.append(item)
             remaining -= item["minutes"]
@@ -35,17 +41,55 @@ def analyze(rows, today=None, budget=25, subjects=None):
     return dict(day=str(day), minutes=budget - remaining, plan=plan, deferred=deferred)
 
 
+def schedule(rows, exam, today=None, budget=25, subjects=None):
+    """Place each card once, on the first day before the exam with room for it."""
+    day = date.fromisoformat(today) if today else date.today()
+    exam_day = date.fromisoformat(exam)
+    if budget < 1:
+        raise ValueError("budget must be positive")
+    if exam_day <= day:
+        raise ValueError("exam date must be after today")
+    days, unplaced = [], []
+    for item in rank(rows, day, subjects):
+        cost = item["minutes"]
+        slot = next((d for d in days if d["minutes"] + cost <= budget), None)
+        if slot is None:
+            if cost > budget or len(days) == (exam_day - day).days:
+                unplaced.append(item["id"])
+                continue
+            slot = dict(day=str(day + timedelta(days=len(days))), minutes=0, cards=[])
+            days.append(slot)
+        slot["cards"].append(item)
+        slot["minutes"] += cost
+    return dict(day=str(day), exam=str(exam_day), days=days, unplaced=unplaced)
+
+
 def options(parser):
     parser.add_argument("--today", help="YYYY-MM-DD, defaults to local date")
     parser.add_argument("--budget", type=int, default=25, help="minutes")
     parser.add_argument("--subject", dest="subjects", action="append", metavar="SUBJECT",
                         help="include this subject in the plan (repeat for more subjects)")
+    parser.add_argument("--exam", metavar="YYYY-MM-DD",
+                        help="spread one pass over all cards across the days before this date")
+
+
+def checkbox(item):
+    return f"[ ] {item['id']} ({item['minutes']} min) {item['subject']} — {item['prompt']}"
+
+
+def render_schedule(report):
+    lines = [f"Exam on {report['exam']}"]
+    for day in report["days"]:
+        lines.append(f"{day['day']} • {day['minutes']} minutes planned")
+        lines.extend(checkbox(item) for item in day["cards"])
+    if report["unplaced"]:
+        lines.append("Did not fit before the exam: " + ", ".join(report["unplaced"]))
+    return "\n".join(lines)
 
 
 def render(report):
     lines = [f"{report['day']} • {report['minutes']} minutes planned"]
-    for item in report["plan"]:
-        lines.append(f"[ ] {item['id']} ({item['minutes']} min) {item['subject']} — {item['prompt']}")
+    lines.extend(checkbox(item) for item in report["plan"])
     if report["deferred"]:
         lines.append("Due but deferred: " + ", ".join(report["deferred"]))
     return "\n".join(lines)
@@ -80,11 +124,14 @@ def main():
     args = vars(parser.parse_args())
     path = args.pop("file")
     as_json = args.pop("json")
+    exam = args.pop("exam")
+    show = render if exam is None else render_schedule
     try:
-        report = analyze(load(path), **args)
+        rows = load(path)
+        report = analyze(rows, **args) if exam is None else schedule(rows, exam, **args)
     except (OSError, ValueError, csv.Error, OverflowError) as error:
         parser.error(str(error))
-    print(json.dumps(report, indent=2) if as_json else render(report))
+    print(json.dumps(report, indent=2) if as_json else show(report))
 
 
 if __name__ == "__main__":

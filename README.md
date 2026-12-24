@@ -26,6 +26,21 @@ python retrydeck.py example.csv --today 2026-12-23 --budget 20 --subject Chemist
 Chemistry alone schedules C1 for 10 minutes. Adding Biology schedules B1 too,
 for 15 minutes total. If no subject matches, the plan and deferred list are empty.
 
+Use `--exam` to spread one pass over all your cards across the days before an
+exam:
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 20 --exam 2026-12-25
+```
+
+This puts M1 and B1 on December 23 and C1 and P1 on December 24. Every card is
+included, even if it is not due yet. `--budget` applies to each day, and nothing
+is planned on exam day. `--subject` still works.
+
+The most urgent cards are placed first. Each one goes on the first day with
+room. Cards that do not fit are listed at the end. When time is tight, a
+different order could sometimes fit more cards.
+
 ## Bring your own data
 
 Copy the header exactly and replace the example rows. Use UTF-8 CSV.
