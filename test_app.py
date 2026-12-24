@@ -77,3 +77,68 @@ class SubjectTests(unittest.TestCase):
     def test_unknown_subject(self):
         report = app.analyze(self.rows, "2026-12-23", subjects=["History"])
         self.assertEqual(report, dict(day="2026-12-23", minutes=0, plan=[], deferred=[]))
+
+
+class HintTests(unittest.TestCase):
+    def run_cli(self, commands, *args, hints="id,hint\nQ1,Secret one\n"):
+        with tempfile.TemporaryDirectory() as directory:
+            path, hint_path = directory + "/questions.csv", directory + "/hints.csv"
+            for name, text in ((path, "id,subject,prompt,reviewed,streak,minutes\n"
+                                      "Q1,Math,First,2026-12-01,0,5\n"
+                                      "Q2,Math,Second,2026-12-01,0,5\n"), (hint_path, hints)):
+                with open(name, "w", encoding="utf-8", newline="") as stream:
+                    stream.write(text)
+            args = [hint_path if arg == "HINTS" else arg for arg in args]
+            return subprocess.run([sys.executable, "-X", "utf8", "retrydeck.py", path,
+                                   "--today", "2026-12-23", *args], input=commands,
+                                  capture_output=True, text=True, encoding="utf-8")
+
+    def review(self, commands):
+        result = self.run_cli(commands, "--interactive", "--hints", "HINTS")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_hint_and_missing_hint(self):
+        output = self.review("hint\nnext\nhint\nnext\n")
+        self.assertEqual(output.count("Secret one"), 1)
+        self.assertLess(output.index("First"), output.index("Secret one"))
+        self.assertLess(output.index("Second"), output.index("No hint for this question."))
+        self.assertIn("End of plan.", output)
+
+    def test_hint_hidden_until_requested(self):
+        output = self.review("next\nnext\n")
+        self.assertIn("Second", output)
+        self.assertNotIn("Secret", output)
+
+    def test_quit_and_eof_stop_early(self):
+        for commands in ("quit\n", "", "hint\n"):
+            with self.subTest(commands=commands):
+                output = self.review(commands)
+                self.assertIn("First", output)
+                self.assertNotIn("Second", output)
+
+    def test_unknown_command_asks_again(self):
+        output = self.review("help\n HINT \nquit\n")
+        self.assertIn("Type hint, next or quit.", output)
+        self.assertIn("Secret one", output)
+
+    def test_interactive_without_hints_file(self):
+        result = self.run_cli("hint\nquit\n", "--interactive")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("No hint for this question.", result.stdout)
+
+    def test_bad_hint_files(self):
+        for body, message in (("Z9,Nope\n", "unknown ID in hints: Z9"),
+                              ("Q1,One\nQ1,Two\n", "duplicate ID in hints: Q1")):
+            with self.subTest(message=message):
+                result = self.run_cli("", "--interactive", "--hints", "HINTS", hints="id,hint\n" + body)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(message, result.stderr)
+
+    def test_ordinary_and_json_output_reject_hints(self):
+        for args in (["--hints", "HINTS"], ["--hints", "HINTS", "--json"],
+                     ["--interactive", "--hints", "HINTS", "--json"]):
+            with self.subTest(args=args):
+                result = self.run_cli("", *args)
+                self.assertEqual((result.returncode, result.stdout), (2, ""))
+                self.assertNotIn("Secret", result.stderr)
