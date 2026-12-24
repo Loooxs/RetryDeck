@@ -39,6 +39,17 @@ python retrydeck.py example.csv --today 2026-12-23 --budget 10 --count 1
 The first command schedules M1 only; the second skips M1 (12 minutes) and
 schedules C1 (10 minutes) instead.
 
+## Explain the review order
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 20 --explain
+```
+
+The most overdue question comes first. For ties, the lower streak comes
+first, followed by ascending question ID. Here M1 is three days overdue
+with a streak of 1. B1 is due today with a streak of 2.
+The flag adds details to plain text only. JSON and Markdown stay unchanged.
+
 ## Print a checklist
 
 Save the scheduled questions as Markdown and open the file in a Markdown

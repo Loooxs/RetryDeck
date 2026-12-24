@@ -45,10 +45,18 @@ def options(parser):
                         help="include this subject in the plan (repeat for more subjects)")
 
 
-def render(report):
+def render(report, explain=False):
     lines = [f"{report['day']} • {report['minutes']} minutes planned"]
+    if explain:
+        lines.append("Most overdue first. Ties go to the lower streak, then ascending ID.")
     for item in report["plan"]:
         lines.append(f"[ ] {item['id']} ({item['minutes']} min) {item['subject']} — {item['prompt']}")
+        if explain:
+            days = item["days_overdue"]
+            due = f"{days} day{'s' if days != 1 else ''} overdue"
+            if days == 0:
+                due = f"Due today ({due})"
+            lines.append(f"    {due}, streak {item['streak']}")
     if report["deferred"]:
         lines.append("Due but deferred: " + ", ".join(report["deferred"]))
     return "\n".join(lines)
@@ -100,12 +108,15 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file")
+    parser.add_argument("--explain", action="store_true",
+                        help="show review order, overdue days and streaks in plain text")
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--json", action="store_true")
     output.add_argument("--markdown", action="store_true", help="print a Markdown checklist by subject")
     options(parser)
     args = vars(parser.parse_args())
     path = args.pop("file")
+    explain = args.pop("explain")
     as_json = args.pop("json")
     as_markdown = args.pop("markdown")
     try:
@@ -117,7 +128,7 @@ def main():
     elif as_markdown:
         print(render_markdown(report))
     else:
-        print(render(report))
+        print(render(report, explain=explain))
 
 
 if __name__ == "__main__":

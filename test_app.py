@@ -186,3 +186,43 @@ class MarkdownTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("not allowed with argument", result.stderr)
         self.assertEqual(result.stdout, "")
+
+
+class ExplainTests(unittest.TestCase):
+    def setUp(self):
+        self.command = [
+            sys.executable, "retrydeck.py", "example.csv",
+            "--today", "2026-12-23", "--budget", "20",
+        ]
+
+    def test_explain_example_cli(self):
+        output = subprocess.check_output(self.command + ["--explain"], text=True)
+        self.assertIn("Most overdue first. Ties go to the lower streak, then ascending ID.", output)
+        self.assertIn("M1 (12 min) Analysis — Prove a convergent sequence is bounded\n"
+                      "    3 days overdue, streak 1", output)
+        self.assertTrue(output.endswith("Due but deferred: C1\n"))
+
+    def test_due_today_with_zero_streak(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = folder + "/questions.csv"
+            with open(path, "w", encoding="utf-8", newline="") as stream:
+                stream.write(
+                    "id,subject,prompt,reviewed,streak,minutes\n"
+                    "A,Math,Add,2026-12-22,0,2\n"
+                    "B,Math,Subtract,2026-12-21,0,3\n"
+                )
+            report = app.analyze(app.load(path), "2026-12-23")
+        self.assertEqual(app.render(report),
+                         "2026-12-23 • 5 minutes planned\n"
+                         "[ ] B (3 min) Math — Subtract\n"
+                         "[ ] A (2 min) Math — Add")
+        output = app.render(report, explain=True)
+        self.assertIn("1 day overdue, streak 0", output)
+        self.assertIn("Due today (0 days overdue), streak 0", output)
+
+    def test_explain_preserves_exports(self):
+        for mode in ("--json", "--markdown"):
+            with self.subTest(mode=mode):
+                expected = subprocess.check_output(self.command + [mode])
+                self.assertEqual(subprocess.check_output(self.command + [mode, "--explain"]),
+                                 expected)
