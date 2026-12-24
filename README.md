@@ -127,6 +127,20 @@ B1 and M1 for 17 minutes and defers C1.
 Use `--due-minutes` to show total time for all due questions before the budget is applied.
 It respects `--subject` and adds a `due_minutes` field with `--json`.
 
+Use `--tags` to load topics from a separate CSV and `--tag` to pick them. Put one
+tag on each row. A question can have several rows or none. This creates a small
+tags file and plans the matching questions:
+
+```sh
+printf 'id,tag\nM1,proof\nM1,exam\nC1,exam\n' > tags.csv
+python retrydeck.py example.csv --today 2026-12-23 --budget 25 --tags tags.csv --tag proof --tag exam
+```
+
+This schedules M1 once and C1, for 22 minutes total. Repeat `--tag` to include
+questions with any of the tags. Names match exactly, including case. Questions
+without a chosen tag are left out of the plan and the deferred list. With
+`--subject`, a question must match both. An ID that is not in the deck is an error.
+
 ## Bring your own data
 
 Copy the header exactly and replace the example rows. Use UTF-8 CSV.

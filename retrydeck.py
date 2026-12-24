@@ -2,6 +2,7 @@
 from datetime import date, timedelta
 
 FIELDS = "id subject prompt reviewed streak minutes"
+TAG_FIELDS = "id tag"
 INTERVALS = (1, 3, 7, 14, 30)
 
 
@@ -42,7 +43,8 @@ def analyze(rows, today=None, budget=25, subjects=None, count=None, **details):
 
 
 def _analyze_with_details(rows, today, budget, subjects, count, duplicates=False,
-                          week=False, intervals=INTERVALS, due_minutes=False):
+                          week=False, intervals=INTERVALS, due_minutes=False,
+                          tags=None, mappings=None):
     day = date.fromisoformat(today) if today else date.today()
     if budget < 1:
         raise ValueError("budget must be positive")
@@ -51,6 +53,10 @@ def _analyze_with_details(rows, today, budget, subjects, count, duplicates=False
     if not intervals or intervals[0] < 1 or any(a >= b for a, b in zip(intervals, intervals[1:])):
         raise ValueError("intervals must be positive and increasing, e.g. 2,5")
     selected = set(subjects or ())
+    wanted = set(tags or ())
+    if wanted and mappings is None:
+        raise ValueError("--tag needs a --tags file")
+    tagged = {row["id"] for row in mappings or () if row["tag"] in wanted}
     due, seen, cards = [], set(), []
     tomorrow = []
     for record, row in enumerate(rows, 1):
@@ -69,6 +75,8 @@ def _analyze_with_details(rows, today, budget, subjects, count, duplicates=False
         seen.add(key)
         if selected and row["subject"] not in selected:
             continue
+        if wanted and key not in tagged:
+            continue
         wait = intervals[min(streak, len(intervals) - 1)]
         cards.append((last + timedelta(days=wait), streak, key))
         overdue = (day - last).days - wait
@@ -78,6 +86,9 @@ def _analyze_with_details(rows, today, budget, subjects, count, duplicates=False
         elif overdue == -1:
             tomorrow.append(dict(id=key, subject=row["subject"], prompt=row["prompt"],
                                  minutes=cost, streak=streak))
+    unknown = {row["id"] for row in mappings or ()} - seen
+    if unknown:
+        raise ValueError(f"unknown ID in tags file: {', '.join(sorted(unknown))}")
     backlog = sum(item["minutes"] for item in due)
     plan, deferred = [], []
     remaining = budget
@@ -94,7 +105,8 @@ def _analyze_with_details(rows, today, budget, subjects, count, duplicates=False
         report["week"] = forecast(cards, day)
     if duplicates:
         report["duplicates"] = find_duplicates(
-            row for row in rows if not selected or row["subject"] in selected)
+            row for row in rows if (not selected or row["subject"] in selected)
+            and (not wanted or row["id"] in tagged))
     return report, backlog, sorted(tomorrow, key=lambda x: (x["streak"], x["id"]))
 
 
@@ -113,6 +125,10 @@ def options(parser):
     parser.add_argument("--count", type=int, help="maximum number of scheduled questions")
     parser.add_argument("--subject", dest="subjects", action="append", metavar="SUBJECT",
                         help="include this subject in the plan (repeat for more subjects)")
+    parser.add_argument("--tags", dest="tag_file", metavar="FILE",
+                        help="CSV with id,tag columns, one tag per row")
+    parser.add_argument("--tag", dest="tags", action="append", metavar="TAG",
+                        help="include questions with this tag, needs --tags (repeat for more tags)")
     parser.add_argument("--intervals", type=parse_intervals, default=INTERVALS, metavar="DAYS",
                         help="increasing days between reviews by streak (default: 1,3,7,14,30)")
     parser.add_argument("--week", action="store_true",
@@ -185,13 +201,13 @@ def render_markdown(report):
     return "\n".join(lines)
 
 
-def load(path):
+def load(path, fields=FIELDS):
     import csv
 
     with open(path, encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream, strict=True)
-        if reader.fieldnames != FIELDS.split():
-            raise ValueError(f"expected header {','.join(FIELDS.split())}")
+        if reader.fieldnames != fields.split():
+            raise ValueError(f"expected header {','.join(fields.split())}")
         rows = []
         try:
             for record, row in enumerate(reader, 1):
@@ -230,8 +246,11 @@ def main():
     explain = args.pop("explain")
     as_json = args.pop("json")
     as_markdown = args.pop("markdown")
+    tag_file = args.pop("tag_file")
     try:
-        report, backlog, tomorrow = _analyze_with_details(load(path), **args)
+        args["mappings"] = load(tag_file, TAG_FIELDS) if tag_file is not None else None
+        rows = load(path)
+        report, backlog, tomorrow = _analyze_with_details(rows, **args)
     except (OSError, ValueError, csv.Error, OverflowError) as error:
         parser.error(str(error))
     if as_json:
