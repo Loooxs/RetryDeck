@@ -2,12 +2,15 @@
 from datetime import date
 
 FIELDS = "id subject prompt reviewed streak minutes"
+INTERVALS = (1, 3, 7, 14, 30)
 
 
-def analyze(rows, today=None, budget=25, subjects=None):
+def analyze(rows, today=None, budget=25, subjects=None, intervals=INTERVALS):
     day = date.fromisoformat(today) if today else date.today()
     if budget < 1:
         raise ValueError("budget must be positive")
+    if not intervals or intervals[0] < 1 or any(a >= b for a, b in zip(intervals, intervals[1:])):
+        raise ValueError("intervals must be positive and increasing, e.g. 2,5")
     selected = set(subjects or ())
     due, seen = [], set()
     for row in rows:
@@ -19,7 +22,7 @@ def analyze(rows, today=None, budget=25, subjects=None):
         seen.add(key)
         if selected and row["subject"] not in selected:
             continue
-        wait = (1, 3, 7, 14, 30)[min(streak, 4)]
+        wait = intervals[min(streak, len(intervals) - 1)]
         overdue = (day - last).days - wait
         if overdue >= 0:
             due.append(dict(id=key, subject=row["subject"], prompt=row["prompt"],
@@ -35,11 +38,22 @@ def analyze(rows, today=None, budget=25, subjects=None):
     return dict(day=str(day), minutes=budget - remaining, plan=plan, deferred=deferred)
 
 
+def parse_intervals(value):
+    import argparse
+
+    tokens = [token.strip() for token in value.split(",")]
+    if not all(token.isascii() and token.isdigit() for token in tokens):
+        raise argparse.ArgumentTypeError("expected whole days separated by commas, e.g. 2,5")
+    return tuple(int(token) for token in tokens)
+
+
 def options(parser):
     parser.add_argument("--today", help="YYYY-MM-DD, defaults to local date")
     parser.add_argument("--budget", type=int, default=25, help="minutes")
     parser.add_argument("--subject", dest="subjects", action="append", metavar="SUBJECT",
                         help="include this subject in the plan (repeat for more subjects)")
+    parser.add_argument("--intervals", type=parse_intervals, default=INTERVALS, metavar="DAYS",
+                        help="increasing days between reviews by streak (default: 1,3,7,14,30)")
 
 
 def render(report):
