@@ -65,35 +65,16 @@ def pick(due, budget, count=None, round_robin=False, break_after=None, break_min
     return plan
 
 
-def analyze(rows, today=None, budget=25, subjects=None, count=None, **details):
-    report, _, _ = _analyze_with_details(rows, today, budget, subjects, count, **details)
-    return report
-
-
-def _analyze_with_details(rows, today, budget, subjects, count, duplicates=False,
-                          week=False, intervals=INTERVALS, due_minutes=False,
-                          tags=None, mappings=None, break_after=None, break_minutes=None,
-                          round_robin=False):
-    day = date.fromisoformat(today) if today else date.today()
-    if budget < 1:
-        raise ValueError("budget must be positive")
-    if count is not None and count < 1:
-        raise ValueError("count must be positive")
+def rank(rows, day, subjects=None, intervals=INTERVALS, tags=None, mappings=None):
+    """Check every card and sort the selected ones by urgency."""
     if not intervals or intervals[0] < 1 or any(a >= b for a, b in zip(intervals, intervals[1:])):
         raise ValueError("intervals must be positive and increasing, e.g. 2,5")
-    if break_after is None and break_minutes is not None:
-        raise ValueError("--break-minutes needs --break-after")
-    if break_minutes is None:
-        break_minutes = 5
-    if break_minutes < 1 or (break_after is not None and break_after < 1):
-        raise ValueError("break times must be positive")
     selected = set(subjects or ())
     wanted = set(tags or ())
     if wanted and mappings is None:
         raise ValueError("--tag needs a --tags file")
     tagged = {row["id"] for row in mappings or () if row["tag"] in wanted}
-    due, seen, cards = [], set(), []
-    tomorrow = []
+    cards, seen = [], set()
     for record, row in enumerate(rows, 1):
         key = row["id"]
         last = convert(row, record, "reviewed", date.fromisoformat, "a YYYY-MM-DD date")
@@ -112,20 +93,40 @@ def _analyze_with_details(rows, today, budget, subjects, count, duplicates=False
             continue
         if wanted and key not in tagged:
             continue
-        wait = intervals[min(streak, len(intervals) - 1)]
-        cards.append((last + timedelta(days=wait), streak, key))
-        overdue = (day - last).days - wait
-        if overdue >= 0:
-            due.append(dict(id=key, subject=row["subject"], prompt=row["prompt"],
-                            minutes=cost, days_overdue=overdue, streak=streak))
-        elif overdue == -1:
-            tomorrow.append(dict(id=key, subject=row["subject"], prompt=row["prompt"],
-                                 minutes=cost, streak=streak))
+        overdue = (day - last).days - intervals[min(streak, len(intervals) - 1)]
+        cards.append(dict(id=key, subject=row["subject"], prompt=row["prompt"],
+                          minutes=cost, days_overdue=overdue, streak=streak))
     unknown = {row["id"] for row in mappings or ()} - seen
     if unknown:
         raise ValueError(f"unknown ID in tags file: {', '.join(sorted(unknown))}")
+    return sorted(cards, key=lambda x: (-x["days_overdue"], x["streak"], x["id"]))
+
+
+def analyze(rows, today=None, budget=25, subjects=None, count=None, **details):
+    report, _, _ = _analyze_with_details(rows, today, budget, subjects, count, **details)
+    return report
+
+
+def _analyze_with_details(rows, today, budget, subjects, count, duplicates=False,
+                          week=False, intervals=INTERVALS, due_minutes=False,
+                          tags=None, mappings=None, break_after=None, break_minutes=None,
+                          round_robin=False):
+    day = date.fromisoformat(today) if today else date.today()
+    if budget < 1:
+        raise ValueError("budget must be positive")
+    if count is not None and count < 1:
+        raise ValueError("count must be positive")
+    if break_after is None and break_minutes is not None:
+        raise ValueError("--break-minutes needs --break-after")
+    if break_minutes is None:
+        break_minutes = 5
+    if break_minutes < 1 or (break_after is not None and break_after < 1):
+        raise ValueError("break times must be positive")
+    cards = rank(rows, day, subjects, intervals, tags, mappings)
+    due = [card for card in cards if card["days_overdue"] >= 0]
+    tomorrow = [{name: value for name, value in card.items() if name != "days_overdue"}
+                for card in cards if card["days_overdue"] == -1]
     backlog = sum(item["minutes"] for item in due)
-    due.sort(key=lambda x: (-x["days_overdue"], x["streak"], x["id"]))
     plan = pick(due, budget, count, round_robin, break_after, break_minutes)
     planned = {item["id"] for item in plan}
     deferred = [item["id"] for item in due if item["id"] not in planned]
@@ -134,12 +135,35 @@ def _analyze_with_details(rows, today, budget, subjects, count, duplicates=False
     if due_minutes:
         report["due_minutes"] = backlog
     if week:
-        report["week"] = forecast(cards, day)
+        report["week"] = forecast(((day - timedelta(days=card["days_overdue"]), card["streak"], card["id"])
+                                   for card in cards), day)
     if duplicates:
-        report["duplicates"] = find_duplicates(
-            row for row in rows if (not selected or row["subject"] in selected)
-            and (not wanted or row["id"] in tagged))
-    return report, backlog, sorted(tomorrow, key=lambda x: (x["streak"], x["id"]))
+        shown = {card["id"] for card in cards}
+        report["duplicates"] = find_duplicates(row for row in rows if row["id"] in shown)
+    return report, backlog, tomorrow
+
+
+def schedule(rows, exam, today=None, budget=25, subjects=None, **filters):
+    """Place each card once, on the first day before the exam with room for it."""
+    day = date.fromisoformat(today) if today else date.today()
+    exam_day = date.fromisoformat(exam)
+    if budget < 1:
+        raise ValueError("budget must be positive")
+    if exam_day <= day:
+        raise ValueError("exam date must be after today")
+    days, unplaced = [], []
+    for item in rank(rows, day, subjects, **filters):
+        cost = item["minutes"]
+        slot = next((d for d in days if d["minutes"] + cost <= budget), None)
+        if slot is None:
+            if cost > budget or len(days) == (exam_day - day).days:
+                unplaced.append(item["id"])
+                continue
+            slot = dict(day=str(day + timedelta(days=len(days))), minutes=0, cards=[])
+            days.append(slot)
+        slot["cards"].append(item)
+        slot["minutes"] += cost
+    return dict(day=str(day), exam=str(exam_day), days=days, unplaced=unplaced)
 
 
 def record(rows, results, today=None):
@@ -186,6 +210,8 @@ def options(parser):
     parser.add_argument("--results", metavar="FILE",
                         help="CSV with id,result columns, each result correct or missed")
     parser.add_argument("--output", metavar="FILE", help="new CSV for the updated questions")
+    parser.add_argument("--exam", metavar="YYYY-MM-DD",
+                        help="spread one pass over all cards across the days before this date")
     parser.add_argument("--round-robin", action="store_true",
                         help="take turns between subjects")
     parser.add_argument("--break-after", type=int, metavar="N",
@@ -202,6 +228,16 @@ def options(parser):
 
 def render_item(item):
     return f"[ ] {item['id']} ({item['minutes']} min) {item['subject']} — {item['prompt']}"
+
+
+def render_schedule(report):
+    lines = [f"Exam on {report['exam']}"]
+    for day in report["days"]:
+        lines.append(f"{day['day']} • {day['minutes']} minutes planned")
+        lines.extend(render_item(item) for item in day["cards"])
+    if report["unplaced"]:
+        lines.append("Did not fit before the exam: " + ", ".join(report["unplaced"]))
+    return "\n".join(lines)
 
 
 def render(report, explain=False, *, round_robin=False, budget=None, backlog=None, tomorrow=None):
@@ -381,13 +417,23 @@ def main():
     results, output = args.pop("results"), args.pop("output")
     if (results is None) != (output is None):
         parser.error("use --results and --output together")
+    exam = args.pop("exam")
+    allowed = ("today", "budget", "subjects", "tags", "intervals")
+    if exam is not None and (interactive or as_markdown or explain or show_backlog or show_tomorrow
+                             or any(value != parser.get_default(name)
+                                    for name, value in args.items() if name not in allowed)):
+        parser.error("--exam only works with --today, --budget, --subject, --tags, --tag, "
+                     "--intervals, --results, --output and --json")
     try:
         args["mappings"] = load(tag_file, TAG_FIELDS) if tag_file is not None else None
         rows = load(path)
         hints = match_hints(rows, load(hint_file, HINT_FIELDS)) if hint_file is not None else {}
         if results is not None:
             rows = record(rows, load(results, RESULT_FIELDS), args["today"])
-        report, backlog, tomorrow = _analyze_with_details(rows, **args)
+        if exam is None:
+            report, backlog, tomorrow = _analyze_with_details(rows, **args)
+        else:
+            report = schedule(rows, exam, mappings=args["mappings"], **{name: args[name] for name in allowed})
         if output is not None:
             save(output, rows)
     except (OSError, ValueError, csv.Error, OverflowError) as error:
@@ -398,6 +444,8 @@ def main():
         print(json.dumps(report, indent=2))
     elif as_markdown:
         print(render_markdown(report))
+    elif exam is not None:
+        print(render_schedule(report))
     else:
         print(render(report, explain=explain, round_robin=args["round_robin"], budget=args["budget"],
                      backlog=backlog if show_backlog else None,

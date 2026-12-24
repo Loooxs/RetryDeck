@@ -214,6 +214,24 @@ their usual order. If a card does not fit, the next card in that subject that
 fits takes its turn. The example has one card per subject, so its plan does not
 change. The flag matters when one subject has several cards due.
 
+## Plan for an exam
+
+Use `--exam` to spread one pass over all your cards across the days before an
+exam:
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --budget 20 --exam 2026-12-25
+```
+
+This puts M1 and B1 on December 23 and C1 and P1 on December 24. Every card is
+included, even if it is not due yet. `--budget` applies to each day, and nothing
+is planned on exam day. `--subject`, `--tag` and
+`--intervals` still work. Other planning and display options are errors.
+
+The most urgent cards are placed first. Each one goes on the first day with
+room. Cards that do not fit are listed at the end. When time is tight, a
+different order could sometimes fit more cards.
+
 ## Bring your own data
 
 Copy the header exactly and replace the example rows. Use UTF-8 CSV.
