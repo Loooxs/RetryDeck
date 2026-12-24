@@ -4,7 +4,17 @@ from datetime import date
 FIELDS = "id subject prompt reviewed streak minutes"
 
 
-def analyze(rows, today=None, budget=25, subjects=None):
+def find_duplicates(rows):
+    """Group IDs whose prompts match within a subject, ignoring case and spacing."""
+    groups = {}
+    for row in rows:
+        prompt = " ".join(row["prompt"].split()).casefold()
+        groups.setdefault((row["subject"], prompt), []).append(row["id"])
+    return [dict(subject=subject, ids=ids)
+            for (subject, _), ids in groups.items() if len(ids) > 1]
+
+
+def analyze(rows, today=None, budget=25, subjects=None, duplicates=False):
     day = date.fromisoformat(today) if today else date.today()
     if budget < 1:
         raise ValueError("budget must be positive")
@@ -32,7 +42,11 @@ def analyze(rows, today=None, budget=25, subjects=None):
             remaining -= item["minutes"]
         else:
             deferred.append(item["id"])
-    return dict(day=str(day), minutes=budget - remaining, plan=plan, deferred=deferred)
+    report = dict(day=str(day), minutes=budget - remaining, plan=plan, deferred=deferred)
+    if duplicates:
+        report["duplicates"] = find_duplicates(
+            row for row in rows if not selected or row["subject"] in selected)
+    return report
 
 
 def options(parser):
@@ -40,6 +54,8 @@ def options(parser):
     parser.add_argument("--budget", type=int, default=25, help="minutes")
     parser.add_argument("--subject", dest="subjects", action="append", metavar="SUBJECT",
                         help="include this subject in the plan (repeat for more subjects)")
+    parser.add_argument("--duplicates", action="store_true",
+                        help="also list repeated prompts within a subject")
 
 
 def render(report):
@@ -48,6 +64,12 @@ def render(report):
         lines.append(f"[ ] {item['id']} ({item['minutes']} min) {item['subject']} — {item['prompt']}")
     if report["deferred"]:
         lines.append("Due but deferred: " + ", ".join(report["deferred"]))
+    if "duplicates" in report:
+        lines.append("Repeated prompts:")
+        lines.extend(f"  {group['subject']}: {', '.join(group['ids'])}"
+                     for group in report["duplicates"])
+        if not report["duplicates"]:
+            lines.append("  none")
     return "\n".join(lines)
 
 

@@ -26,6 +26,17 @@ python retrydeck.py example.csv --today 2026-12-23 --budget 20 --subject Chemist
 Chemistry alone schedules C1 for 10 minutes. Adding Biology schedules B1 too,
 for 15 minutes total. If no subject matches, the plan and deferred list are empty.
 
+Use `--duplicates` to also list questions in the same subject that have the same
+prompt. Case and extra spaces are ignored, but punctuation counts. It checks the
+whole deck, not only cards that are due, and never changes your file. With
+`--subject` it only checks those subjects. JSON output adds a `duplicates` key.
+
+```sh
+python retrydeck.py example.csv --today 2026-12-23 --duplicates
+```
+
+The example has no repeated prompts, so it prints `none`.
+
 ## Bring your own data
 
 Copy the header exactly and replace the example rows. Use UTF-8 CSV.

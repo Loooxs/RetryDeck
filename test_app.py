@@ -77,3 +77,46 @@ class SubjectTests(unittest.TestCase):
     def test_unknown_subject(self):
         report = app.analyze(self.rows, "2026-12-23", subjects=["History"])
         self.assertEqual(report, dict(day="2026-12-23", minutes=0, plan=[], deferred=[]))
+
+
+class DuplicateTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = directory.name + "/questions.csv"
+        with open(self.path, "w", encoding="utf-8", newline="") as stream:
+            stream.write(
+                "id,subject,prompt,reviewed,streak,minutes\n"
+                "M1,Math,Find  the slope,2026-12-18,0,5\n"
+                "A1,Art,Find the slope,2026-12-18,0,5\n"
+                "M2,Math,FIND THE SLOPE,2026-12-23,0,5\n"
+                "M3,Math,Find the slope?,2026-12-18,0,5\n"
+                "M4,Math,find the slope,2026-12-18,0,5\n"
+            )
+
+    def run_app(self, *args, path=None):
+        return subprocess.check_output(
+            [sys.executable, "retrydeck.py", path or self.path, "--today", "2026-12-23", *args],
+            text=True, encoding="utf-8")
+
+    def test_groups_within_subject_once(self):
+        report = json.loads(self.run_app("--duplicates", "--json"))
+        self.assertEqual(report["duplicates"], [dict(subject="Math", ids=["M1", "M2", "M4"])])
+        self.assertIn("Repeated prompts:\n  Math: M1, M2, M4\n", self.run_app("--duplicates"))
+
+    def test_follows_subject(self):
+        report = json.loads(self.run_app("--duplicates", "--subject", "Art", "--json"))
+        self.assertEqual(report["duplicates"], [])
+
+    def test_no_duplicates(self):
+        self.assertIn("Repeated prompts:\n  none\n",
+                      self.run_app("--duplicates", path="example.csv"))
+
+    def test_deck_and_default_output_are_unchanged(self):
+        with open(self.path, "rb") as stream:
+            before = stream.read()
+        report = json.loads(self.run_app("--duplicates", "--json"))
+        del report["duplicates"]
+        self.assertEqual(json.loads(self.run_app("--json")), report)
+        with open(self.path, "rb") as stream:
+            self.assertEqual(stream.read(), before)
